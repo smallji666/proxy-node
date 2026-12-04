@@ -62,7 +62,7 @@ PN_QUERY_MODE=0
 # BUILD_DATE 由 scripts/stamp-build-date.sh 在发版前自动写入, CI 会与最近一次
 # 修改 setup.sh 的提交日期比对, 防止改了代码却忘了更新构建日期。
 SCRIPT_VERSION="1.1"
-BUILD_DATE="2026-12-02"
+BUILD_DATE="2026-12-05"
 STATE_DIR="/etc/proxy-node"
 STATE_FILE="${STATE_DIR}/state.env"
 USERS_FILE="${STATE_DIR}/users.txt"
