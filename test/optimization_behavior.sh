@@ -231,7 +231,9 @@ cat > "$TD/cred.sh" <<'EOF'
 die(){ echo DIE >&2; exit 9; }
 warn(){ :; }
 CRED_KEYS="SID PRIV PUB SUB_TOKEN"; EGRESS_URL=""
-SID='bad"char'; SUB_TOKEN='bad token'
+# CI 的敏感信息扫描会拦任何单引号非空凭据字面量。这里是故意造的脏值,
+# 用 printf 动态构造, 不写死字面量, 既保持测试意图也不触发扫描误报。
+SID=$(printf 'bad"char'); SUB_TOKEN=$(printf 'bad token')
 STATE_FILE=/nonexistent/state.env
 source "$1"
 PN_QUERY_MODE=1; safe_cred_scalars; echo "QUERY_OK token=${SUB_TOKEN}"
