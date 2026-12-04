@@ -47,6 +47,10 @@ PUB="PUBKEY_B64"; SID="a1b2c3d4"; REALITY_FP="chrome"
 UUID="11111111-2222-3333-4444-555555555555"; USERS_FILE="/nonexistent"
 HY2_PASS="hy2pass"; HY2_PIN="PIN"; CERT_HEX="AABBCC"
 ENABLE_OBFS="1"; OBFS_PASS="obfspass"; HY2_HOP="20000-30000"
+# 明确给版本: xray_ver_ge 对 unknown 已改为"按老版本处理"(给老内核写 MLKEM
+# 开关会认证失败)。要测"支持"就必须给具体版本, 不能靠默认猜。
+XRAY_VERSION="26.3.27"; XRAY_BIN="/nonexistent-xray"
+ENABLE_IPV6="${ENABLE_IPV6:-0}"
 SS2022_PORT=8388; ANYTLS_PORT=8444; TUIC_PORT=8445
 write_clash_yaml "$2" "$4" "$5" "$3"
 EOF
@@ -126,7 +130,7 @@ t "无指纹: 不写 fingerprint" "$(grep -c '^    fingerprint:' "$C4")" 0
 # --- 用例 5: 服务端 pin 了不支持 MLKEM 的老版本时, 不能写这个开关 ---
 # 老服务端会把 MLKEM key share 退回 X25519, 而客户端仍按 MLKEM 算认证 -> 同样失败。
 C5="$TD/c5.yaml"
-sed 's|^warn(){ :; }|warn(){ :; }\nXRAY_VERSION="24.3.1"|' "$TD/t.sh" > "$TD/t5.sh"
+sed 's/^XRAY_VERSION="26.3.27"/XRAY_VERSION="24.3.1"/' "$TD/t.sh" > "$TD/t5.sh"
 grep -q 'XRAY_VERSION="24.3.1"' "$TD/t5.sh" || { echo "FAIL 用例5 的 fixture 没改成功(测试自身坏了)"; exit 1; }
 bash "$TD/t5.sh" "$FNS" "$C5" reality 100 200
 t "老服务端: 不写 MLKEM 开关" "$(grep -c 'support-x25519mlkem768' "$C5")" 0
@@ -137,14 +141,25 @@ t "老服务端: 其余字段照常" "$(grep -c '^      short-id: a1b2c3d4$' "$C
 #   25.4.30 + 写 -> auth=false(必挂); 26.3.27 + 写 -> 204(抗量子); 26.9.8+ 必须写。
 # 所以 25.5.16 以下绝不能写, 以上写了只会更好。以前按 25.9.11 判断, 25.5.16~25.9.10
 # 的服务端会漏写(能连但没走抗量子), 这条锁住正确分界。
-for pair in "25.5.16:1" "25.5.15:0" "25.9.10:1" "26.3.27:1" "24.3.1:0" "latest:1"; do
+# latest/空 在没有本机二进制可读时按"老版本"处理: 给 <25.5.16 内核写开关会
+# 直接认证失败, 宁可不写。有二进制可读的情形在下面单独测。
+for pair in "25.5.16:1" "25.5.15:0" "25.9.10:1" "26.3.27:1" "24.3.1:0" "latest:0"; do
   v="${pair%%:*}"; want="${pair##*:}"
   CV="$TD/cv-${v}.yaml"
-  sed "s|^warn(){ :; }|warn(){ :; }\nXRAY_VERSION=\"${v}\"|" "$TD/t.sh" > "$TD/tv.sh"
+  sed "s/^XRAY_VERSION=\"26.3.27\"/XRAY_VERSION=\"${v}\"/" "$TD/t.sh" > "$TD/tv.sh"
   grep -q "XRAY_VERSION=\"${v}\"" "$TD/tv.sh" || { echo "FAIL 用例6 的 fixture 没改成功(${v})"; exit 1; }
   bash "$TD/tv.sh" "$FNS" "$CV" reality 100 200
   t "MLKEM 分界 ${v} -> 写=${want}" "$(grep -c 'support-x25519mlkem768' "$CV")" "$want"
 done
+
+# --- latest 但本机二进制可读: 用实际版本, 不再一律当"够新"或一律不写 ---
+printf '#!/bin/sh\necho "Xray 26.11.9 (Xray, Penetrates Everything.)"\n' > "$TD/fake-xray"
+chmod 755 "$TD/fake-xray"
+CV="$TD/cv-latest-bin.yaml"
+sed -e 's/^XRAY_VERSION="26.3.27"/XRAY_VERSION="latest"/' \
+    -e "s|XRAY_BIN=\"/nonexistent-xray\"|XRAY_BIN=\"$TD/fake-xray\"|" "$TD/t.sh" > "$TD/tv.sh"
+bash "$TD/tv.sh" "$FNS" "$CV" reality 100 200
+t "MLKEM latest + 本机二进制 26.11.9 -> 写=1" "$(grep -c 'support-x25519mlkem768' "$CV")" 1
 
 # --- 缩进一致性: YAML 里最致命的错误是缩进错位 ---
 # 不用正则逐类匹配(键名含数字、带引号的键都会漏), 只查三条硬性不变量:
@@ -159,6 +174,13 @@ t "每行都是键值或列表项" \
 t "顶层键只有预期那几个" \
   "$(awk '/^[a-zA-Z]/ && /:/{sub(/:.*/,""); print}' "$C" | tr '\n' ' ')" \
   "mixed-port allow-lan mode log-level ipv6 dns proxies proxy-groups rules "
+
+# --- 用例 7: ENABLE_IPV6=1 时三处开关必须真的放行, 不能只改文档 ---
+C6="$TD/c6.yaml"
+ENABLE_IPV6=1 bash "$TD/t.sh" "$FNS" "$C6" reality 100 200
+t "放行 IPv6: 顶层开关" "$(grep -c '^ipv6: true$' "$C6")" 1
+t "放行 IPv6: DNS 开关" "$(grep -c '^  ipv6: true$' "$C6")" 1
+t "放行 IPv6: fake-ip 仍在" "$(grep -c '^  enhanced-mode: fake-ip$' "$C6")" 1
 
 echo "----------------------------------------"
 echo "  PASS $P   FAIL $F"

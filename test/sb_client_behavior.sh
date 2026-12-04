@@ -106,11 +106,12 @@ t "用例2(老服务端): JSON 可被真解析器解析" "$(json_ok "$C2" && ech
 t "老服务端: 默认走 REALITY" "$(final_of "$C2")" "vless-out"
 t "老服务端: DNS 经 REALITY" "$(detour_of "$C2")" "vless-out"
 
-# --- 用例 3: 版本未知(latest) 按最新处理 -> 切 HY2 ---
+# --- 用例 3: 版本未知(latest) 且读不到本机二进制 -> 按老版本处理, 仍走 REALITY ---
+# 给老内核错配 MLKEM/降级出口会直接连不上; 未知版本宁可保守。
 C3="$TD/c3.json"
 bash "$TD/t.sh" "$FNS" "$C3" "latest" "reality,hy2" >/dev/null 2>&1
 t "用例3(latest): JSON 可被真解析器解析" "$(json_ok "$C3" && echo yes || echo no)" yes
-t "latest: 默认切到 HY2" "$(final_of "$C3")" "hy2-out"
+t "latest: 无二进制可读时默认走 REALITY" "$(final_of "$C3")" "vless-out"
 
 # --- 用例 4: 只开 reality -> 无从可切, 仍是 REALITY(由调用方告警) ---
 C4="$TD/c4.json"
@@ -141,11 +142,16 @@ XRAY_VERSION="$2"
 if sb_reality_ok; then echo ok; else echo broken; fi
 EOF
 for pair in "26.9.8:broken" "26.9.7:ok" "26.10.0:broken" "27.0.0:broken" \
-            "26.8.99:ok" "25.12.9:ok" "26.6.27:ok" "26.11.9:broken" "latest:broken" "24.3.1:ok"; do
+            "26.8.99:ok" "25.12.9:ok" "26.6.27:ok" "26.11.9:broken" "latest:ok" "24.3.1:ok"; do
   v="${pair%%:*}"; want="${pair##*:}"
   got=$(bash "$TD/v.sh" "$FNS" "$v")
   t "版本边界 ${v} -> ${want}" "$got" "$want"
 done
+# latest 但本机二进制可读时用实际版本, 不再一律当老版本。
+printf '#!/bin/sh\necho "Xray 26.11.9 (Xray, Penetrates Everything.)"\n' > "$TD/fake-xray"
+chmod 755 "$TD/fake-xray"
+got=$(XRAY_BIN="$TD/fake-xray" bash "$TD/v.sh" "$FNS" latest)
+t "版本边界 latest + 本机 26.11.9 -> broken" "$got" "broken"
 
 # --- JSON 结构: 不能有尾逗号/括号失衡(sing-box 会直接拒绝启动) ---
 t "无尾逗号" "$(grep -cE ',[[:space:]]*[}\]]' "$C6")" 0

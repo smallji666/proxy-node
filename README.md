@@ -34,9 +34,11 @@ f=$(mktemp)&&curl -fsSL --connect-timeout 10 -m 120 https://raw.githubuserconten
 
 向导可多选（`1 3` / `1,2,5`），回车默认 `Reality+Hysteria2`；跳过向导：`PROTOCOLS=reality,hy2 bash /root/setup-proxy.sh install`。装完信息在 `/root/proxy-info.txt`。
 
-当前 **v1.0**（对外统一版本号，每次修复重发覆盖同一 tag / Release）。`proxy update` 不只比版本号，还比对脚本 SHA-256，同版本内容更新也会正常替换。
+当前 **v1.1**（从这一版起每次发布递增版本并新建不可变 tag；v1.0 时代的旧机可能内容各异）。`proxy update` 不只比版本号，还比对脚本 SHA-256：清单可用时必须与仓库里的 `setup.sh.sha256` 一致才替换；官方 raw 拿不到时清单也会走两个镜像交叉核对。默认就是严格模式，官方和镜像都拿不到可信清单就拒绝更新；`PN_STRICT_UPDATE=0` 才退回"仅按下载物自证"的宽松模式（不建议）。
 
-> 2026-11-29 之前装的机器，那份脚本只会比版本号，会一直说"已是最新"却什么也不换。这种机器**必须重跑一次上面的安装命令**，之后 `proxy update` 才正常。`proxy update --force` 只给已经拿到新版、想强制重写一遍的人用，老脚本不认这个参数。`proxy version` 里的构建日期是区分新旧最快的方式。
+> 2026-11-29 之前装的机器，那份脚本只会比版本号，会一直说"已是最新"却什么也不换。这种机器**必须重跑一次上面的安装命令**，之后 `proxy update` 才正常。`proxy update --force` 只给已经拿到新版、想强制重写一遍的人用，老脚本不认这个参数。判断新旧看 `proxy version` 的版本号；构建日期只是发布元数据（CI 会校对），不是用户判据。
+
+自更新不再只靠下载物自证：清单可用时必须与 `setup.sh.sha256` 一致；官方 raw 不可达时清单走镜像交叉核对，默认严格拒绝"三处都拿不到清单"的更新。哈希清单与脚本同仓库同主机，防的是单镜像投毒/局部劫持，不防仓库本身被攻陷。第二道锚是 detached 签名：官方公开仓库**目前不发布 `setup.sh.asc`**，自建源 / fork 可用 `scripts/sign-release.sh` 签名并分发公钥，用户配 `PN_UPDATE_PUBKEY=/path/to/pubkey.asc` 后才会验签。
 
 ---
 
@@ -57,7 +59,8 @@ proxy egress [socks5://…|off] # 上游出口(住宅 IP)
 proxy verify [--fix]          # 安全自检
 proxy user [list|add|link|rm] / reset / backup / restore <文件>
 proxy install --clean / clean [--all]
-proxy upgrade [latest|版本号] / upgrade --rollback
+proxy upgrade [xray] [latest|版本号] / upgrade --rollback  # 只升级 Xray
+# hysteria2 / sing-box 内核走 install(幂等, 凭据不变)
 proxy dest [list|set 域名|set random]  # 伪装站
 ```
 
@@ -83,6 +86,7 @@ proxy dest [list|set 域名|set random]  # 伪装站
 | `REALITY_DEST` | 自动 | 伪装站；`random` 强制重选 |
 | `REALITY_FP` | `chrome` | 客户端 uTLS 指纹，连不上试 `firefox`/`safari`/`ios` |
 | `ENABLE_OBFS` / `HY2_HOP` | `0` / 空 | HY2 混淆 / 端口跳跃如 `20000-30000` |
+| `ENABLE_IPV6` | `0` | 设为 `1` 时三端订阅放行 IPv6（仍 v4 优先）；默认关闭防 AAAA 绕过 |
 | `HY2_BW_UP` / `HY2_BW_DOWN` | 空 | Brutal 带宽 Mbps，空=默认 BBR |
 | `DEFAULT_NODE` | `reality` | 订阅默认节点 `reality`(稳)/`hy2`(快) |
 | `XRAY_VERSION` | `latest` | 用官方 `.dgst` 校验，可设具体版本固定 |
@@ -90,6 +94,8 @@ proxy dest [list|set 域名|set random]  # 伪装站
 | `SB_VERSION` | `latest` | 追官方最新版（用 GitHub Release 的 asset `digest` 校验）；换内核前先用新内核 `check` 现有配置，不通过就不换（旧内核继续跑，`.prev` 可回滚） |
 | `SUB_HTTP` / `SUB_PORT` / `SUB_BIND` | `0`/随机/`127.0.0.1` | 订阅 HTTP 服务 |
 | `EGRESS_URL` | 空 | 上游出口，也可 `proxy egress` 设置 |
+| `PN_STRICT_UPDATE` | `0` | `1` = 拿不到 `setup.sh.sha256` 清单就拒绝自更新 |
+| `PN_UPDATE_PUBKEY` | 空 | 指向你信任的公钥文件，启用 detached GPG 签名校验（需本机有 `gpg`） |
 | `HY2_INSECURE` / `ALLOW_UNVERIFIED_BIN` / `PN_NO_SELFUPDATE` | `0` | 调试/特殊场景 |
 
 ```bash
@@ -141,7 +147,7 @@ client-guide.md             客户端配置指南
 
 ## 客户端配置
 
-"送中" = Google 把你当中国大陆用户。根因是**客户端先在本地解析域名**：系统 DNS 拿到国内 CDN IP → 代理只能连那个 IP。服务端已从 ClientHello 捞回域名自己重解析（REALITY `sniffing`+`destOverride`、HY2 `sniff`+`rewriteDomain`、sing-box route sniff），这层不需客户端配合。订阅再做远端解析（Clash 用 `enhanced-mode: fake-ip` 拿 `198.18.x.x` 假地址；sing-box 用 `dns.final: remote` 让真域名原样送服务端），同时**关 IPv6 防 AAAA 绕过**。
+"送中" = Google 把你当中国大陆用户。根因是**客户端先在本地解析域名**：系统 DNS 拿到国内 CDN IP → 代理只能连那个 IP。服务端已从 ClientHello 捞回域名自己重解析（REALITY `sniffing`+`destOverride`、HY2 `sniff`+`rewriteDomain`、sing-box route sniff），这层不需客户端配合。订阅再做远端解析（Clash 用 `enhanced-mode: fake-ip` 拿 `198.18.x.x` 假地址；sing-box 用 `dns.final: remote` 让真域名原样送服务端），默认**关 IPv6 防 AAAA 绕过**。双栈 VPS / 客户端确认无 v6 直连风险时可用 `ENABLE_IPV6=1` 放行（三端仍保持 v4 优先），`proxy sub` 重新生成订阅即可生效。
 
 **v2rayN（首选原生链接）**：导入 `v2rayn.txt` 里的 `vless://` 链接 → 自动用 Xray 内核、端口 10808、REALITY 走 TCP 443，最稳。原生链接不带 DNS 字段，务必手动配：路由模式选「绕过大陆」（不要全局）、路由域名解析策略选 `IPIfNonMatch`（不要 `AsIs`）、代理目标解析策略保持 `Default`（改成 `UseIP`/`UseIPv4` 就是送中）、TUN 的 MTU 填 1500 并关严格路由。**最后到「设置 → 参数设置」确认系统代理已启用**——代理地址配好但开关没开，浏览器仍走直连，表现就是"完全没反应"。
 
@@ -192,6 +198,24 @@ proxy egress off                               # 关闭
 - **连不上不知哪环** → `proxy diag` 生成脱敏报告（UUID/密码/token 已脱敏）。
 - **`proxy` 提示 Permission denied** → `chmod +x /root/setup-proxy.sh`。
 - **换端口连不上** → 云安全组跟着改（HY2 是 UDP，别只放行 TCP）。
+- **想升级 hysteria2 / sing-box 内核** → `proxy upgrade` 只管 Xray；执行 `bash /root/setup-proxy.sh install`（幂等，不会重置凭据）即可按版本变量刷新其它内核。
+- **客户端出现 IPv6 泄露 / 送中** → 确认没设 `ENABLE_IPV6=1`；设过就去掉后 `proxy sub` 重新生成订阅，三端开关会一起回到关闭状态。
+
+---
+
+## 开发与验证
+
+`setup.sh` 是唯一脚本来源；`setup-proxy.sh`（仓库内和工作区外层）都是生成物。改动脚本后必须：
+
+```bash
+bash scripts/stamp-build-date.sh   # 构建日期对齐最近一次提交
+bash scripts/sync-copies.sh        # 同步副本 + 重生成 setup.sh.sha256
+cd test && bash run.sh             # 静态 + 沙箱行为回归
+```
+
+CI 会校验**仓库内**两份脚本（`setup.sh` / `setup-proxy.sh`）逐字节一致、哈希清单匹配、构建日期等于最近一次修改 `setup.sh` 的提交日期。工作区根目录那份副本不在 git 里，CI 看不到；本地用 `bash scripts/sync-copies.sh --check` 校验三份。变异测试（`bash test/mutation.sh`）在定时/手动触发时跑，专门验证回归套件不是假绿。
+
+真机 E2E 只在带 `vps-smoke` label 的自托管 runner 上跑：机器上需先写好 `/etc/proxy-node-e2e-allowed`（内容 `proxy-node-e2e-ok`），工作流会注入 `PN_E2E_CONFIRM=1` 执行 `test/e2e-smoke.sh`。普通机器手动跑也必须同时满足 root + 标记文件 + 环境变量三道闸门，脚本会真的安装/启停服务，默认结束前 `proxy clean --all`（`PN_E2E_KEEP=1` 保留现场）。E2E 会先校验 checkout 哈希并设 `PN_NO_SELFUPDATE=1`，确保测的是当前提交而不是远端 main。回归套件（`test/run.sh`）本身仍只做静态 + 沙箱验证，绝不真装服务。
 
 ---
 

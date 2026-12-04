@@ -2,7 +2,8 @@
 # proxy-node 回归套件
 #
 # 设计原则(踩过的坑, 别改回去):
-#   1) 只做静态检查 + 把函数体抽出来在沙箱里跑, 绝不真的安装 / 起服务 / 改 iptables。
+#   1) 本套件只做静态检查 + 把函数体抽出来在沙箱里跑, 绝不真的安装 / 起服务 /
+#      改 iptables。真机冒烟是另一条路径: test/e2e-smoke.sh(自托管 runner)。
 #   2) 不用 eval 拼测试桩; 路径只出现在 bash 变量里, 不进 sed 的替换串(Windows
 #      下 mktemp 可能给出反斜杠路径, 会毁掉 sed)。
 #   3) 抽出来的函数体先 bash -n 再 source, 并确认每个函数都真的抽到了 —— 否则
@@ -178,10 +179,11 @@ yesno "自更新有多源哈希交叉比对" "$(has "$CODE" 'fetch_script_verifi
 #  不做哈希比对, 没有误拒问题, 不能一并要求改)
 yesno "自更新官方源独立优先下载" "$(has "$CODE" 'curl -fsSL --connect-timeout 8 --max-time 90 -o "$tmp" "${SCRIPT_URL}"')"
 yesno "自更新镜像不一致才放弃" "$(has "$CODE" '两个镜像源给出的脚本哈希不一致')"
-# ---- 第八轮审计: 同版本重发必须能更新下去 ----
-# 发布策略是"对外永远 v1.0, 重发覆盖旧 tag", SCRIPT_VERSION 永远不变。
-# 只比版本号的实现在同号时直接 return "已经是最新版", 所有修复都进不了已装的
-# 机器。判据必须再叠一层内容哈希。update_samever_behavior.sh 做行为验证。
+# ---- 历史审计: 同版本内容变更必须能更新下去(兼容兜底) ----
+# v1.0 时代采用"覆盖同一 tag"发布, 同号内容不同是常态; v1.1 起版本严格递增、
+# tag 不可变, 但老机器上仍可能残留任意内容的 v1.0, 所以内容哈希比对保留。
+# 只比版本号的实现会在同号时误报"已是最新", 修复进不了已装机器。
+# update_samever_behavior.sh 从 SRC 现取版本号做行为验证, 不再写死 1.0。
 yesno "同版本按内容哈希判新旧(不再只比版本号)" "$(has "$CODE" 'same_script_content')"
 yesno "cmd_update 同版本内容不同时继续替换" "$(has "$CODE" '但内容有更新(修复重发), 继续替换')"
 yesno "自动更新也放行同版本内容变更" "$(has "$CODE" '检查内容是否有更新')"
@@ -1007,8 +1009,10 @@ yesno "订阅校验覆盖 client-guide.md" \
   "$([ "$(awk '/^gen_sub_files\(\)\{/,/^}/' "$SRC" | grep -c 'client-guide.md.*_sub_bad')" -ge 1 ] && echo yes || echo no)"
 yesno "订阅校验覆盖 v2rayn-safe.txt" \
   "$([ "$(awk '/^gen_sub_files\(\)\{/,/^}/' "$SRC" | grep -c '_sub_bad=.*v2rayn-safe.txt')" -ge 1 ] && echo yes || echo no)"
+# 失败不能只 warn: reset / restore / change_dest / cmd_sub / cmd_name 都已改成
+# die(触发各自的回滚), install 仍用 deploy_bad 汇总。这里守的是"没有裸调用"。
 yesno "安装与恢复都检查 gen_sub_files" \
-  "$([ "$(grep -c 'gen_sub_files || deploy_bad=1\|gen_sub_files || warn' "$SRC")" -ge 3 ] && echo yes || echo no)"
+  "$([ "$(grep -c 'gen_sub_files || deploy_bad=1\|gen_sub_files || die' "$SRC")" -ge 6 ] && echo yes || echo no)"
 yesno "proxy-info.txt 权限失败不再静默" \
   "$([ "$(grep -c '无法收紧 /root/proxy-info.txt' "$SRC")" -ge 1 ] && echo yes || echo no)"
 
@@ -1975,10 +1979,17 @@ t "自启成功时不出声(桩)" "$eu_ok" "QUIET"
 # 并发锁: 一次安装要下三个二进制, 慢的时候几分钟, 用户很容易以为卡住再开一个窗口。
 # 两个进程各写一份 state.env(里面是 UUID 与私钥)是能把凭据写坏的。
 yesno "存在安装互斥锁" "$(has "$CODE" 'flock -n 9')"
-# sub/name/user/egress 也是全量 save_state, 必须与 install 同一把锁, 否则并发
-# 会把刚生成的新凭据覆盖成旧值。这条断言要覆盖整个白名单。
+# sub/name/user/egress/rule 都会全量 save_state, 必须与 install 同一把锁,
+# 否则并发会把刚生成的新凭据覆盖成旧值。backup 虽然只读, 但 tar 跨文件抓
+# 快照时撞上 install/reset 会打包到半更新的 state/证书, 所以同样进白名单。
+# 用整条 case 匹配, 防止有人把 install/reset 从白名单里删掉还照样绿。
 yesno "互斥锁覆盖全部会全量写 state 的命令" \
-  "$(has "$CODE" 'sub|name|user|egress)')"
+  "$(has "$CODE" 'install|fresh|upgrade|reset|clean|uninstall|purge|update|selfupdate|restore|optimize|opt|\
+    sub|name|user|egress|backup|rule)')"
+yesno "Xray listen 随 ENABLE_IPV6 切换" \
+  "$(has "$CODE" '"listen": "$(xray_listen_addr)"')"
+yesno "state.env 的 ENABLE_IPV6 非法值会回退" \
+  "$(has "$CODE" 'state.env 里的 ENABLE_IPV6=')"
 yesno "查询类命令不加锁" "$(no "$CODE" 'info|dest|status)  acquire_lock')"
 lock_fn=$(awk '/^acquire_lock\(\)\{/,/^\}/' "$SRC")
 # 逻辑验证, 不依赖本机是否装了 flock: 造一个假的 flock 放 PATH 最前面。
@@ -2056,7 +2067,7 @@ for pair in \
   "sb_resolve_behavior.sh:9" \
   "shadowrocket_conf_behavior.sh:55" \
   "rule_source_behavior.sh:15" \
-  "clash_yaml_behavior.sh:49" \
+  "clash_yaml_behavior.sh:52" \
   "sb_client_behavior.sh:42" \
   "egress_behavior.sh:32" \
   "dnstest_behavior.sh:39" \
@@ -2066,7 +2077,8 @@ for pair in \
   "selftest_proto_behavior.sh:12" \
   "cn_direct_behavior.sh:34" \
   "update_samever_behavior.sh:23" \
-  "dest_reuse_behavior.sh:14"; do
+  "dest_reuse_behavior.sh:14" \
+  "optimization_behavior.sh:35"; do
   bt="${pair%%:*}"; bmin="${pair##*:}"
   if [ ! -f "test/$bt" ]; then
     fail "缺少行为验证脚本 test/$bt"

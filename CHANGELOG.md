@@ -1,8 +1,47 @@
 # 变更记录
 
-旧版本历史记录(当前对外版本 v1.0,以单一 commit 发布)。
+旧版本历史记录(当前对外版本 v1.1,版本严格递增、tag 不可变)。
 
 ```text
+# 修订 23 (v1.1): 复盘"铁律"后再修一轮 ——
+#   铁律纠错: 旧测试/README 里"永远 v1.0/覆盖 tag"改为 v1.1 递增 + 不可变 tag;
+#   CI 只比仓库内两份副本, 根目录副本改由 sync-copies.sh --check 本地校验;
+#   BUILD_DATE 默认取最近修改 setup.sh 的提交日, 与 CI 判据统一; 客户端指南里
+#   静态"关 IPv6"改成按 ENABLE_IPV6 生成; egress 文案补上 ss2022。
+#   自更新: 清单也走官方+双镜像交叉核对; PN_STRICT_UPDATE 默认改为 1;
+#   修正"清单与脚本分开托管"的错误注释; GPG 承诺收敛为 sign-release.sh +
+#   准确文档(官方仓库不发布 .asc)。
+#   IPv6: Xray listen 按 ENABLE_IPV6 动态切 "::"/0.0.0.0; cmd_sub 回盖
+#   _RAW_ENABLE_IPV6; load_state 校验 0/1; dnstest 覆盖 singbox-compat.json。
+#   可靠性: update rollback 同步刷新 units; cmd_rule 加锁; gen_sub_files 内部
+#   die 改 return 1; verify 跳过订阅目录计入 bad; xray_ver_ge 未知版本读本机
+#   二进制、读不到按老版本; upgrade 两分支去掉 subshell 并持久化 token。
+#   其他: 日志脱敏补 access_token/api_key/无 scheme userinfo; 查询模式对全部
+#   凭据只告警; E2E 禁自更新并校验 checkout 哈希; sync-copies 原子写。
+#   测试: 新增 rule 锁 / xray listen / 镜像清单 / 日志形态 / 查询凭据用例。
+#
+# 修订 22 (v1.1): 11 项升级全部落地 ——
+#   (1) 自更新加独立信任锚: setup.sh.sha256 清单交叉校验, 可选 PN_UPDATE_PUBKEY
+#       GPG 验签, PN_STRICT_UPDATE=1 可拒绝"清单拿不到就自证"的宽松路径。
+#   (2) 订阅生成失败不再被吞: cmd_sub / cmd_name / change_dest 直接中止,
+#       reset / restore 触发既有回滚, upgrade --rollback 同步刷新 info 文件。
+#   (3) 版本治理: v1.0 -> v1.1; BUILD_DATE 由 scripts/stamp-build-date.sh 打戳,
+#       CI 与最近一次修改 setup.sh 的提交日期比对, 不再出现"代码 12-02、日期 11-29"。
+#   (4) 测试去假绿: 新增 test/optimization_behavior.sh(28 条产物级断言), 覆盖
+#       backup/restore 产物、verify --fix 真改权限、user 短名、upgrade 回滚、
+#       backup 锁顺序、日志脱敏; 变异测试新增 4 条产物级注入。
+#   (5) 真机 E2E: .github/workflows/e2e.yml + test/e2e-smoke.sh, 仅在带 vps-smoke
+#       label 的专用 runner 上跑, 三道确认闸门(root / 标记文件 / 环境变量)。
+#   (6) backup 进入互斥锁, 避免与 install/reset 并发打包半更新 state/证书。
+#   (7) 日志落盘前脱敏 URL 凭据 / token / 密码字段, 安装时部署 logrotate 配置。
+#   (8) setup.sh 成为唯一来源: scripts/sync-copies.sh 同步三份副本 + 重建哈希清单,
+#       CI 逐字节比对。
+#   (9) safe_cred_scalars 区分查询/写入模式: info/status/verify 等遇脏 REALITY
+#       凭据只告警, 写入类命令仍强阻断。
+#   (10) cmd_upgrade 明确只管 Xray: 支持 upgrade xray, hy2/sb 目标直接给出
+#        install 的正确路径, 不再让命令名暗示"升级所有内核"。
+#   (11) ENABLE_IPV6 可选开关: 默认 0 保持全关防 AAAA 绕过, 设 1 时三端订阅
+#        放行 IPv6(仍 v4 优先), 校验器跟随实际设置而非硬编码 false。
 # 修订 7: 自更新改为"官方源优先、镜像仅兜底", 修掉镜像缓存滞后导致的误拒更新。
 # 修订 8: 纠正以"26.9.8 强制 MLKEM"为依据的错误说法(该 tag 从未存在; MLKEM 是自动
 #   协商+回退); 修 print_links 打印失效 UUID、Brutal 非法值误报、restore 缺 DEST 崩溃、

@@ -41,12 +41,32 @@ read -r -d '' MUTDEF <<'PYEOF' || true
  ("no-cred-die",
   '            die "state.env 里的 REALITY 凭据 ${k} 含非法字符',
   '            warn "state.env 里的 REALITY 凭据 ${k} 含非法字符'),
- ("unlocked-sub",
-  '    sub|name|user|egress)',
-  '    name|user|egress)'),
+ ("unlocked-backup",
+  '    sub|name|user|egress|backup|rule)',
+  '    sub|name|user|egress|rule)'),
+ ("unlocked-rule",
+  '    sub|name|user|egress|backup|rule)',
+  '    sub|name|user|egress|backup)'),
  ("no-clean-dest",
   '"${STATE_DIR}.before-dest" "${STATE_DIR}.before-dest.svc"',
   '"${STATE_DIR}.never-existed"'),
+ # 以下四条是产物级变异: 改的是真实生成物/行为, 不再只改源码字符串,
+ # 由 optimization_behavior.sh / clash_yaml_behavior.sh 的产物断言负责抓。
+ ("swallow-sub-failure",
+  'gen_sub_files || die "订阅文件生成失败, 旧订阅可能仍在提供',
+  'gen_sub_files || true #'),
+ ("no-info-on-rollback",
+  '    write_info_file\n    return 0',
+  '    :\n    return 0'),
+ ("ipv6-switch-ignored",
+  'echo "ipv6: ${_v6}"',
+  'echo "ipv6: false"'),
+ ("ipv6-server-listen-fixed",
+  '"listen": "$(xray_listen_addr)"',
+  '"listen": "0.0.0.0"'),
+ ("log-redact-disabled",
+  "    -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]+:[^/@[:space:]]+@#\\1<已隐去>@#g' \\",
+  "    -e 's#ZZZZZZZZ#YYYYYYYY#g' \\"),
 ]
 PYEOF
 
@@ -69,6 +89,10 @@ copy_project(){
   cp -r "$ROOT/test/." "$work/proj/test/" 2>/dev/null
   cp -r "$ROOT/docs" "$work/proj/" 2>/dev/null
   cp "$ROOT/.github/workflows/ci.yml" "$work/proj/.github/workflows/ci.yml" 2>/dev/null
+  # 发布元数据(scripts / sha256 清单)也要带上: CI 工作流新增了哈希清单与副本
+  # 一致性步骤, 变异副本缺这些文件会因基础设施 FAIL 被误判成 KILLED。
+  cp -r "$ROOT/scripts" "$work/proj/" 2>/dev/null
+  cp "$ROOT/setup.sh.sha256" "$work/proj/" 2>/dev/null
   # 两份脚本副本先按未变异版本放置; 注入后 run_one 会同步成同一份变异版本。
   cp "$ROOT/setup.sh" "$work/proj/setup-proxy.sh" 2>/dev/null
   cp "$ROOT/setup.sh" "$work/setup-proxy.sh" 2>/dev/null

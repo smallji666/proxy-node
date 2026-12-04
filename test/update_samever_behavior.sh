@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# 验证 proxy update 在"同版本重发"场景下真的会替换脚本。
+# 验证 proxy update 在"同版本 + 内容不同"场景下真的会替换脚本。
 #
-# 为什么必须行为测试: 本项目的发布策略是"对外永远 v1.0, 每次重发覆盖旧
-# tag/Release", 于是 SCRIPT_VERSION 永远不变、内容却每次都变。旧实现只在
-# 版本号相等时直接 return "已经是最新版", 结果所有修复都进不了已装的机器
-# (用户机器上跑的还是几个月前有 bug 的那份), 而源码级断言完全看不出来 ——
-# 前面七轮审计都漏掉了它。这里真的跑一遍 cmd_update, 看文件到底有没有被换掉。
+# v1.0 时代靠"覆盖同一 tag"发布, 同号不同内容是常态; v1.1 起版本严格递增,
+# 但内容哈希比对仍保留作兼容兜底(老机器上可能残留任意 v1.0 内容)。
+# 版本号从 SRC 现取, 不再写死 1.0 —— 写死会让这套测试在升版后只测一个
+# 早已不存在的场景, 变成假绿。这里真的跑一遍 cmd_update, 看文件有没有被换掉。
 set -u
 SRC="${SRC:-../setup.sh}"   # SRC 可覆盖: 变异测试用它指向修复前的旧版, 必须报红
+BASE_VER=$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$SRC" | head -1)
+[ -n "$BASE_VER" ] || { echo "FAIL 从 $SRC 读不到 SCRIPT_VERSION"; exit 1; }
 if [ -d /tmp ] && [ -w /tmp ]; then export TMPDIR=/tmp; fi
 # 运行环境把 rm 换成了"安全删除"包装: 既有一个同名 shell 函数, 也在 PATH 上
 # 放了一份 safe-bin/rm。删 /tmp 下的临时文件时它会报 SAFE_DELETE_INVALID_PATH
@@ -44,6 +45,7 @@ tc(){ if echo "$2" | grep -q -- "$3"; then echo "PASS $1"; P=$((P+1)); else echo
 cat > "$TD/stub.sh" <<'STUB'
 SCRIPT_VERSION="1.0"
 SCRIPT_URL="https://example.invalid/setup.sh"
+SCRIPT_SHA_URL="https://example.invalid/setup.sh.sha256"
 APP_NAME="proxy"
 M=""; N=""; Y=""; D=""
 STATE_FILE="/nonexistent/state.env"
@@ -57,17 +59,24 @@ load_state(){ return 1; }
 cleanup_stale_scripts(){ :; }
 # 远端内容由 FAKE_REMOTE 指定; fetch_script_verified 只负责把它落盘
 fetch_script_verified(){ cp -f "$FAKE_REMOTE" "$1" 2>/dev/null; }
+# 新加的独立信任闸门: 这个套件测的是版本/内容判定, 不测网络清单,
+# 这里直接放行; 清单校验本身由 optimization_behavior.sh 的产物用例覆盖。
+verify_script_trust(){ return 0; }
 # 被测的"已安装脚本"路径
 running_script_path(){ printf '%s' "$FAKE_SELF"; }
 STUB
+# 桩里的版本号必须跟 SRC 一致; 以前写死 1.0, 升到 v1.1 后测的就不是真实场景。
+sed -i.bak "s/^SCRIPT_VERSION=\"1.0\"/SCRIPT_VERSION=\"$BASE_VER\"/" "$TD/stub.sh" 2>/dev/null || \
+  sed -i '' "s/^SCRIPT_VERSION=\"1.0\"/SCRIPT_VERSION=\"$BASE_VER\"/" "$TD/stub.sh"
+rm -f "$TD/stub.sh.bak"
 
 # 造一份"已安装"的脚本: 与远端同版本、内容不同(多一行标记)
 mk_self(){
   local f="$1" tag="${2:-}"
   cp -f "$SRC" "$f"
   # 换掉版本号/内容, 让它是"另一份同版本脚本"
-  sed -i.bak 's/^SCRIPT_VERSION="[^"]*"/SCRIPT_VERSION="1.0"/' "$f" 2>/dev/null || \
-    sed -i '' 's/^SCRIPT_VERSION="[^"]*"/SCRIPT_VERSION="1.0"/' "$f"
+  sed -i.bak "s/^SCRIPT_VERSION=\"[^\"]*\"/SCRIPT_VERSION=\"$BASE_VER\"/" "$f" 2>/dev/null || \
+    sed -i '' "s/^SCRIPT_VERSION=\"[^\"]*\"/SCRIPT_VERSION=\"$BASE_VER\"/" "$f"
   rm -f "$f.bak"
   [ -n "$tag" ] && printf '\n# %s\n' "$tag" >> "$f"
   chmod 755 "$f"

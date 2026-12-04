@@ -76,6 +76,22 @@ jobs:
           if printf '%s' "$out" | grep -q '世代'; then echo "version 泄露了世代字样"; exit 1; fi
           echo "OK: v${ver} (${bdate})"
 
+      - name: 发布元数据一致性 (哈希清单 / 构建日期 / 脚本副本)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # setup.sh 是唯一来源; 清单与副本都是生成物, 不允许手改后忘记同步。
+          sha256sum -c setup.sh.sha256
+          cmp -s setup.sh setup-proxy.sh || {
+            echo "setup.sh 与 setup-proxy.sh 不一致, 请运行 scripts/sync-copies.sh"; exit 1; }
+          # 构建日期必须跟上最近一次改过 setup.sh 的提交, 防止"代码更新了、
+          # 自更新却认为还是旧版发布日"。发版前跑 scripts/stamp-build-date.sh。
+          bdate=$(sed -n 's/^BUILD_DATE="\([^"]*\)".*/\1/p' setup.sh)
+          expected=$(git log -1 --date=short --format=%cd -- setup.sh)
+          [ "$bdate" = "$expected" ] || {
+            echo "BUILD_DATE=$bdate 与最近修改 setup.sh 的提交日期 $expected 不符, 请运行 scripts/stamp-build-date.sh"; exit 1; }
+          echo "OK: 哈希清单 / 脚本副本 / 构建日期均已对齐"
+
       # 一键命令是用户唯一的入口, 但以前从没被真跑过 —— 只被 grep 过字符串。
       # 这里把 URL 换成 file:// 指向仓库里的 setup.sh, 落点换成 /tmp, 完整跑一遍
       # mktemp -> curl -> bash -n -> install -> rm 这条链, 再执行一次 version

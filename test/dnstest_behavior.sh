@@ -64,6 +64,7 @@ mkdir -p "$OUT"
 write_clash_yaml "$OUT/clash.yaml" "$HY2_BW_UP" "$HY2_BW_DOWN" reality
 write_shadowrocket_conf "$OUT/shadowrocket.conf" reality
 write_sb_client pinned "$OUT/singbox.json"
+write_sb_client compat "$OUT/singbox-compat.json"
 EOF
 
 GD="$TD/sub"
@@ -71,6 +72,7 @@ bash "$TD/gen.sh" "$FNS" "$GD" 2>&1 | head -5
 t "clash.yaml 已生成"      "$([ -s "$GD/clash.yaml" ] && echo yes || echo no)" yes
 t "shadowrocket.conf 已生成" "$([ -s "$GD/shadowrocket.conf" ] && echo yes || echo no)" yes
 t "singbox.json 已生成"     "$([ -s "$GD/singbox.json" ] && echo yes || echo no)" yes
+t "singbox-compat.json 已生成" "$([ -s "$GD/singbox-compat.json" ] && echo yes || echo no)" yes
 
 # --- 用例 1: 真实产物必须零问题(这是本测试的核心) ---
 out=$(sub_dns_issues "$GD"); rc=$?

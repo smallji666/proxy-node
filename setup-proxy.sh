@@ -22,13 +22,14 @@
 #     bash setup-proxy.sh restore <f>  从备份恢复(换 VPS 时用)
 #     bash setup-proxy.sh clean        清除所有配置与服务(端口占用时用这个)
 #     bash setup-proxy.sh uninstall    卸载(等同 clean)
-#     bash setup-proxy.sh upgrade [版本]  升级内核, --rollback 回滚
+#     bash setup-proxy.sh upgrade [xray] [版本]  升级 Xray 内核, --rollback 回滚
 #  环境变量(首次安装生效):
 #     PROTOCOLS=reality,hy2   协议组合(可选 reality hy2 ss2022 anytls tuic)
 #     VLESS_PORT=443  HY2_PORT=443  REALITY_DEST=www.bing.com
 #     REALITY_DEST=random  重新随机挑一个伪装站(已装好的机器换 SNI 用这个)
 #     SS2022_PORT=8445  ANYTLS_PORT=8444  TUIC_PORT=8443
 #     ENABLE_OBFS=1   开启 hy2 salamander 混淆
+#     ENABLE_IPV6=1   订阅允许 IPv6(默认 0, 全关防 AAAA 绕过)
 #     HY2_HOP=20000-30000   hy2 UDP 端口跳跃
 #     HY2_INSECURE=1  关闭证书固定, 退回 insecure (不推荐, 仅临时调试)
 #     HY2_BW_UP=50 HY2_BW_DOWN=300   Hysteria2 Brutal 带宽(Mbps), 留空=默认 BBR
@@ -51,13 +52,17 @@ set -uo pipefail
 umask 077
 
 APP_NAME="proxy"
+# 查询模式: info/status/verify/audit 等只读命令遇到手改坏的 REALITY 凭据时
+# 只告警, 不让整台机器的管理入口一起失效; 写入类命令保持原来的强阻断。
+PN_QUERY_MODE=0
 # 版本号必须和 tag 对得上 —— proxy update 靠它判断"本地是不是旧的"。
 # 版本号: 对外唯一版本标识, 严格递增, 只增不减(1.0 -> 1.1 -> 1.2 ...)。
-# proxy update 只比这个号判断新旧。v1.0 是重写后的单一发布基线, 变更记录见 CHANGELOG.md。
-# 这次是"清掉旧历史、只留最新"的全新发布: 仓库从单一根提交重建, 没有需要
-# 兼容的旧版, 所以版本回到 1.0 而不是 1.0.1 —— 版本号必须和 v1.0 tag 一致。
-SCRIPT_VERSION="1.0"
-BUILD_DATE="2026-11-29"
+# v1.0 是重写后的单一发布基线; 从 v1.1 起每次发布递增版本并新建不可变 tag,
+# 不再覆盖旧 tag/Release。变更记录见 CHANGELOG.md。
+# BUILD_DATE 由 scripts/stamp-build-date.sh 在发版前自动写入, CI 会与最近一次
+# 修改 setup.sh 的提交日期比对, 防止改了代码却忘了更新构建日期。
+SCRIPT_VERSION="1.1"
+BUILD_DATE="2026-12-02"
 STATE_DIR="/etc/proxy-node"
 STATE_FILE="${STATE_DIR}/state.env"
 USERS_FILE="${STATE_DIR}/users.txt"
@@ -69,6 +74,14 @@ SUB_DIR="/var/www/proxy-sub"
 LOG_FILE="/var/log/proxy-deploy.log"
 REPO_URL="https://github.com/smallji666/proxy-node"
 SCRIPT_URL="${REPO_URL}/raw/main/setup.sh"
+# 自更新的独立信任锚: 脚本内容不能只靠"下载物自己声明的版本号/身份"自证。
+# 清单是独立文件, 但与脚本同仓库同 raw 主机 —— 防的是单镜像被替换/局部劫持,
+# 不防仓库本身被攻陷。后者要用 PN_UPDATE_PUBKEY + detached 签名(自建源才有)。
+SCRIPT_SHA_URL="${REPO_URL}/raw/main/setup.sh.sha256"
+# 可选的第二道锚: 维护者用 scripts/sign-release.sh 生成 setup.sh.asc,
+# 用户用 PN_UPDATE_PUBKEY 指向自己信任的公钥文件才启用; 没配就只做清单校验。
+# 官方公开仓库当前不发布 .asc, 不要指望这个选项对官方源生效。
+SCRIPT_SIG_URL="${SCRIPT_URL}.asc"
 # 国内直连规则数据源(纯域名清单)。proxy rule update 从这里拉取, 官方源优先,
 # 不可达时退镜像且要求交叉核对, 与脚本自更新同一套安全模型(见 fetch_rules_verified)。
 RULES_URL="${REPO_URL}/raw/main/cn-direct.txt"
@@ -88,6 +101,7 @@ _RAW_XRAY_VERSION="${XRAY_VERSION-__unset__}"
 _RAW_HY2_VERSION="${HY2_VERSION-__unset__}"
 _RAW_REALITY_DEST="${REALITY_DEST-__unset__}"
 _RAW_ENABLE_OBFS="${ENABLE_OBFS-__unset__}"
+_RAW_ENABLE_IPV6="${ENABLE_IPV6-__unset__}"
 _RAW_HY2_HOP="${HY2_HOP-__unset__}"
 _RAW_HY2_INSECURE="${HY2_INSECURE-__unset__}"
 _RAW_SUB_HTTP="${SUB_HTTP-__unset__}"
@@ -137,6 +151,9 @@ SB_VERSION="${SB_VERSION:-latest}"
 SB_FALLBACK_VERSION="1.14.4"
 REALITY_DEST="${REALITY_DEST:-}"
 ENABLE_OBFS="${ENABLE_OBFS:-0}"
+# IPv6 默认关闭: 有公网 v6 的客户端会直连 AAAA 记录绕过代理, 触发"送中"。
+# 只有明确 ENABLE_IPV6=1 且确认服务端/客户端都支持 v6 时才打开。
+ENABLE_IPV6="${ENABLE_IPV6:-0}"
 HY2_HOP="${HY2_HOP:-}"
 HY2_INSECURE="${HY2_INSECURE:-0}"
 # Hysteria2 Brutal 带宽(Mbps)。留空 = 用官方默认 BBR, 不主动抢带宽。
@@ -511,9 +528,44 @@ SB_DIR=/etc/sing-box
 R='\033[0;31m'; G='\033[0;32m'; Y='\033[1;33m'; B='\033[0;36m'
 M='\033[0;35m'; D='\033[0;90m'; N='\033[0m'
 
+# 日志落盘前的兜底脱敏: info/warn/err 的原文会原样进终端, 但磁盘日志长期留存,
+# 一旦把 socks5://user:pass@host 或 token=... 打进去就是长期凭据泄露。
+# 这不是 diag_redact 的替代品(那依靠已加载的 state), 而是不依赖 state 的规则兜底。
+log_redact(){
+  local s="${1-}"
+  printf '%s' "$s" | sed -E \
+    -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]+:[^/@[:space:]]+@#\1<已隐去>@#g' \
+    -e 's#([[:space:]]|^)([A-Za-z0-9_.-]+):[^@[:space:]/]+@#\1\2:<已隐去>@#g' \
+    -e 's#([?&][A-Za-z_]*(token|key|pass|secret|code)[A-Za-z_]*=)[^&#[:space:]]+#\1<已隐去>#g' \
+    -e 's#([A-Za-z_]*(PASS|TOKEN|SECRET|KEY|UUID|PRIV)[A-Za-z_]*[[:space:]]*[:=][[:space:]]*)[^[:space:]]+#\1<已隐去>#g' \
+    -e 's#([A-Za-z_]*[Tt][Oo][Kk][Ee][Nn][A-Za-z_]*[[:space:]]*[:=][[:space:]]*)[^[:space:]]+#\1<已隐去>#g' \
+    -e 's#([A-Za-z_]*[Aa][Pp][Ii][_-]?[Kk][Ee][Yy][A-Za-z_]*[[:space:]]*[:=][[:space:]]*)[^[:space:]]+#\1<已隐去>#g'
+}
+
 log_line(){
   mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
-  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE" 2>/dev/null || true
+  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(log_redact "$*")" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+# 部署日志会长期增长, 以前没有任何轮转, 小盘 VPS 会被撑满。
+# 没有 logrotate 的系统跳过即可, 不让日志治理反过来阻塞安装。
+ensure_logrotate(){
+  chmod 600 "$LOG_FILE" 2>/dev/null || true
+  command -v logrotate >/dev/null 2>&1 || return 0
+  mkdir -p /etc/logrotate.d 2>/dev/null || return 0
+  cat > /etc/logrotate.d/proxy-node <<'EOF'
+/var/log/proxy-deploy.log {
+    size 10M
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 root root
+}
+EOF
+  chmod 644 /etc/logrotate.d/proxy-node 2>/dev/null || true
+  return 0
 }
 info(){ echo -e "${B}[*]${N} $*"; log_line "INFO $*"; }
 ok(){   echo -e "${G}[OK]${N} $*"; log_line "OK   $*"; }
@@ -652,7 +704,7 @@ ask_yes(){
 #   2) 读取: 只按白名单键逐行解析成纯字符串, **绝不 source / eval**;
 #   3) healthcheck / restore / do_clean 全部走同一套解析, 不留旁路。
 # 格式仍是 KEY='value', 兼容旧安装与备份包。
-STATE_KEYS="INSTALLED_AT XRAY_VERSION NODE_NAME SERVER_IP UUID PRIV PUB SID DEST VLESS_PORT HY2_PORT HY2_PASS ENABLE_OBFS OBFS_PASS HY2_HOP HY2_PIN HY2_INSECURE HY2_BW_UP HY2_BW_DOWN DEFAULT_NODE REALITY_FP CERT_SPKI_B64 CERT_HEX SUB_TOKEN SUB_PORT SUB_BIND SUB_HTTP PROTOCOLS SS2022_PORT ANYTLS_PORT TUIC_PORT SS2022_PASS ANYTLS_PASS TUIC_PASS TUIC_UUID XRAY_BIN_SHA HY2_BIN_SHA SB_BIN_SHA SB_PIN EGRESS_URL"
+STATE_KEYS="INSTALLED_AT XRAY_VERSION NODE_NAME SERVER_IP UUID PRIV PUB SID DEST VLESS_PORT HY2_PORT HY2_PASS ENABLE_OBFS OBFS_PASS HY2_HOP HY2_PIN HY2_INSECURE HY2_BW_UP HY2_BW_DOWN DEFAULT_NODE REALITY_FP CERT_SPKI_B64 CERT_HEX SUB_TOKEN SUB_PORT SUB_BIND SUB_HTTP ENABLE_IPV6 PROTOCOLS SS2022_PORT ANYTLS_PORT TUIC_PORT SS2022_PASS ANYTLS_PASS TUIC_PASS TUIC_UUID XRAY_BIN_SHA HY2_BIN_SHA SB_BIN_SHA SB_PIN EGRESS_URL"
 
 # 单引号转义: ' -> '\'' ; 换行/回车/制表符统一换成空格, 保证一行一个键。
 sh_quote(){
@@ -713,6 +765,17 @@ safe_cred_scalars(){
     [ -n "$v" ] || continue
     case "$v" in
       *[!A-Za-z0-9_=+/-]*)
+        # 查询模式对所有凭据都只告警: cmd_info 这类命令随后还会
+        # write_info_file, 一旦这里把 SUB_TOKEN 清空, 磁盘上的 info 文件
+        # 就写了空 token, 而 state.env 里还留着脏值 —— 人工排障被带偏。
+        # 保留内存原值, 让"真正写配置"的入口继续按下面规则阻断/重生成。
+        if [ "${PN_QUERY_MODE:-0}" = "1" ]; then
+          case "$k" in
+            SID|PRIV|PUB) warn "state.env 里的 REALITY 凭据 ${k} 含非法字符(查询模式仅告警); 请人工核对 ${STATE_FILE}" ;;
+            *)            warn "凭据 ${k} 含非法字符(查询模式仅告警); 请人工核对 ${STATE_FILE}" ;;
+          esac
+          continue
+        fi
         # REALITY 的 shortId / 密钥不能像密码那样"清空重生成": ensure_creds
         # 只补缺项, 换掉 PUB 会连带换 PRIV, 所有已分发客户端瞬间失效 ——
         # 而脚本还会照常报"凭据已就绪", 用户根本不知道要重新导入全部设备。
@@ -813,6 +876,12 @@ load_state(){
   DEST="${DEST:-www.bing.com}"
   SUB_BIND="${SUB_BIND:-127.0.0.1}"
   valid_bind "$SUB_BIND" || { warn "state.env 里的 SUB_BIND 不是合法监听地址, 改用 127.0.0.1"; SUB_BIND="127.0.0.1"; }
+  # ENABLE_IPV6 会同时决定客户端订阅和 Xray 服务端 listen, 手改成 yes 不能
+  # 让四份产物各写各的。apply_env_overrides 只管环境变量入口, 这里是 state 入口。
+  case "${ENABLE_IPV6:-0}" in
+    0|1) ;;
+    *) warn "state.env 里的 ENABLE_IPV6='${ENABLE_IPV6}' 非法(只能是 0/1), 已按 0 处理"; ENABLE_IPV6=0 ;;
+  esac
   return 0
 }
 
@@ -856,6 +925,7 @@ save_state(){
     state_line SUB_PORT "${SUB_PORT:-}"
     state_line SUB_BIND "${SUB_BIND:-127.0.0.1}"
     state_line SUB_HTTP "${SUB_HTTP:-}"
+    state_line ENABLE_IPV6 "${ENABLE_IPV6:-0}"
     state_line PROTOCOLS "${PROTOCOLS:-}"
     state_line SS2022_PORT "${SS2022_PORT:-}"
     state_line ANYTLS_PORT "${ANYTLS_PORT:-}"
@@ -928,6 +998,11 @@ apply_env_overrides(){
     HY2_VERSION="latest"
   fi
   [ "$_RAW_ENABLE_OBFS"  != "__unset__" ] && ENABLE_OBFS="$_RAW_ENABLE_OBFS"
+  if [ "$_RAW_ENABLE_IPV6" != "__unset__" ]; then ENABLE_IPV6="$_RAW_ENABLE_IPV6"; fi
+  case "${ENABLE_IPV6:-0}" in
+    0|1) ENABLE_IPV6="${ENABLE_IPV6:-0}" ;;
+    *) warn "ENABLE_IPV6='${ENABLE_IPV6}' 非法(只能是 0/1), 已按 0 处理"; ENABLE_IPV6=0 ;;
+  esac
   [ "$_RAW_HY2_HOP"      != "__unset__" ] && HY2_HOP="$_RAW_HY2_HOP"
   [ "$_RAW_HY2_INSECURE" != "__unset__" ] && HY2_INSECURE="$_RAW_HY2_INSECURE"
   [ "$_RAW_SUB_HTTP"     != "__unset__" ] && SUB_HTTP="$_RAW_SUB_HTTP"
@@ -1456,9 +1531,78 @@ download_with_mirror(){
   return 1
 }
 
+# 哈希清单也走"官方优先 + 镜像交叉核对": 官方 raw 不可达时不能因为拿不到
+# 清单就把整道闸门降级成"下载物自证"。镜像拿到的清单必须两份一致才采信。
+fetch_script_manifest(){
+  local p m h first=""
+  m=$(curl -fsSL --connect-timeout 8 --max-time 30 "$SCRIPT_SHA_URL" 2>/dev/null) || m=""
+  h=$(printf '%s\n' "$m" | awk 'NF { print $1; exit }' | tr -d '[:space:]')
+  case "$h" in
+    ''|*[!0-9a-fA-F]*) ;;
+    *) printf '%s\n' "$m"; return 0 ;;
+  esac
+  for p in "https://ghfast.top/" "https://gh-proxy.com/"; do
+    m=$(curl -fsSL --connect-timeout 8 --max-time 30 "${p}${SCRIPT_SHA_URL}" 2>/dev/null) || m=""
+    h=$(printf '%s\n' "$m" | awk 'NF { print $1; exit }' | tr -d '[:space:]')
+    case "$h" in
+      ''|*[!0-9a-fA-F]*) continue ;;
+    esac
+    if [ -z "$first" ]; then first="$h"; continue; fi
+    if [ "$first" = "$h" ]; then printf '%s\n' "$m"; return 0; fi
+  done
+  return 1
+}
+
+# 下载物的独立校验: 哈希清单 + 可选 GPG 签名。
+# 返回 0=通过; 1=明确失败(内容不符/签名无效, 必须拒绝); 2=清单拿不到(宽松模式可继续)。
+# 注意: 清单与脚本来自同一仓库, 所以这道闸门主要防"单镜像被替换/官方 raw 被
+# 局部劫持", 不是防仓库维护者本身。要防后者必须配置 PN_UPDATE_PUBKEY。
+verify_script_trust(){
+  local f="$1" got="" manifest="" want="" key="${PN_UPDATE_PUBKEY:-}" gh="" sig=""
+  got=$(file_sha256 "$f" 2>/dev/null) || return 1
+  [ -n "$got" ] || return 1
+
+  manifest=$(fetch_script_manifest) || manifest=""
+  if [ -n "$manifest" ]; then
+    want=$(printf '%s\n' "$manifest" | awk 'NF { print $1; exit }' | tr -d '[:space:]')
+    case "$want" in
+      *[!0-9a-fA-F]*|'') want="" ;;
+    esac
+  fi
+  if [ -z "$want" ]; then
+    if [ "${PN_STRICT_UPDATE:-1}" = "1" ]; then
+      warn "严格更新模式: 官方与镜像都拿不到可信清单, 拒绝执行未经清单校验的脚本"
+      return 1
+    fi
+    warn "拿不到脚本哈希清单, 本次只按下载物自证继续(不建议; 可用 PN_STRICT_UPDATE=1 拒绝)"
+  else
+    if [ "${want,,}" != "$got" ]; then
+      warn "脚本 SHA-256 与官方清单不符 (清单 ${want:0:12} / 实际 ${got:0:12}), 已拒绝更新"
+      return 1
+    fi
+    ok "脚本 SHA-256 与官方清单一致 (${got:0:12})"
+  fi
+
+  [ -n "$key" ] || return 0
+  command -v gpg >/dev/null 2>&1 || { warn "已配置 PN_UPDATE_PUBKEY 但系统没有 gpg, 拒绝更新"; return 1; }
+  [ -f "$key" ] || { warn "PN_UPDATE_PUBKEY 指向的文件不存在: ${key}"; return 1; }
+  gh=$(mktemp -d 2>/dev/null) || return 1
+  sig=$(mktemp 2>/dev/null) || { rm -rf "$gh"; return 1; }
+  if ! curl -fsSL --connect-timeout 8 --max-time 30 -o "$sig" "$SCRIPT_SIG_URL" 2>/dev/null; then
+    warn "拿不到脚本签名 ${SCRIPT_SIG_URL}, 拒绝更新"; rm -f "$sig"; rm -rf "$gh"; return 1
+  fi
+  if ! gpg --homedir "$gh" --batch --quiet --import "$key" >/dev/null 2>&1 \
+     || ! gpg --homedir "$gh" --batch --quiet --verify "$sig" "$f" >/dev/null 2>&1; then
+    warn "脚本 GPG 签名校验失败, 拒绝更新"; rm -f "$sig"; rm -rf "$gh"; return 1
+  fi
+  rm -f "$sig"; rm -rf "$gh"
+  ok "脚本 GPG 签名校验通过"
+  return 0
+}
+
 # 自更新专用: 下载 + 校验。
-# 脚本自身没有内置哈希(二进制有), 语法/体积/版本号/身份这些校验全部来自
-# 下载物自证 —— 一个被替换过的镜像完全可以把这几行都写对。
+# 语法/体积/版本号/身份这些校验来自下载物自证, 另由 verify_script_trust
+# 用独立哈希清单(可选 GPG 签名)交叉验证 —— 单靠自证挡不住被替换的镜像。
 #
 # 策略分两层, 不要再合并回"所有源必须一致":
 #   1) 官方 raw 走 TLS + HSTS, 被替换的概率最低。只要官方成功就直接采用, 不再
@@ -1954,6 +2098,24 @@ egress_probe_ip(){
   return 1
 }
 
+# Xray REALITY 的监听地址。默认仍只监听 0.0.0.0 (防 AAAA 绕过),
+# ENABLE_IPV6=1 且内核/容器确实能用 IPv6 时才切到 "::" (双栈)。
+# 不直接复用 sb_listen_addr: sing-box 那边是"能用就监听 ::", Xray 这边
+# 必须尊重客户端订阅的 IPv6 开关, 否则订阅放行 AAAA 却连不上服务端。
+xray_listen_addr(){
+  [ "${ENABLE_IPV6:-0}" = "1" ] || { echo "0.0.0.0"; return 0; }
+  [ ! -d /proc/sys/net/ipv6 ] && { echo "0.0.0.0"; return 0; }
+  if [ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 ] \
+     && [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = "1" ]; then
+    echo "0.0.0.0"; return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket; s=socket.socket(socket.AF_INET6, socket.SOCK_STREAM); s.bind(("::1",0)); s.close()' >/dev/null 2>&1 \
+      || { echo "0.0.0.0"; return 0; }
+  fi
+  echo "::"
+}
+
 write_xray_config(){
   local dest="$1" dns_json="" cfg_tmp=""
   ensure_users_file || die "无法写入 ${USERS_FILE}, 拒绝继续生成配置"
@@ -1992,7 +2154,7 @@ write_xray_config(){
 ${dns_json}
   "inbounds": [
     {
-      "listen": "0.0.0.0",
+      "listen": "$(xray_listen_addr)",
       "port": ${VLESS_PORT},
       "protocol": "vless",
       "settings": {
@@ -4640,7 +4802,8 @@ sb_tls(){
 # $1 = pinned|compat   $2 = 输出路径
 write_sb_client(){
   local mode="$1" out="$2"
-  local first_tag="" ob=()
+  local first_tag="" ob=() _v6strategy="ipv4_only"
+  [ "${ENABLE_IPV6:-0}" = "1" ] && _v6strategy="prefer_ipv4"
   # 单独被调用(proxy selftest)时没有 gen_sub_files 那层校验, 这里自己兜一次,
   # 否则 state.env 被手改坏会写出 "up_mbps": abc 这种非法 JSON。
   local _sb_up="${HY2_BW_UP:-}" _sb_down="${HY2_BW_DOWN:-}" _sb_bad=0 _sbv
@@ -4803,7 +4966,7 @@ JSON
       "$(render_cn_dns_sb_suffix)" "$(render_cn_dns_sb_keyword)"
     echo '    ],'
     echo '    "final": "remote",'
-    echo '    "strategy": "ipv4_only"'
+    printf '    "strategy": "%s"\n' "$_v6strategy"
     echo '  },'
     echo '  "inbounds": ['
     # 端口必须写 10808, 不能沿用 sing-box 官方示例的 2080。
@@ -5010,7 +5173,8 @@ sub_shadowrocket_ok(){
 # 语义它只服务直连域名 —— 抖音/淘宝被解析到境外节点, "开 VPN 抖音打不开"。
 # 境外域名走 force-remote-dns 服务端解析, 所以 dnsleaktest 仍显示境外解析器。
 write_shadowrocket_conf(){
-  local out="$1" _defnode="${2:-reality}"
+  local out="$1" _defnode="${2:-reality}" _v6=false
+  [ "${ENABLE_IPV6:-0}" = "1" ] && _v6=true
   # 说明: 旧版这里用 #proxy=节点名 让 DNS 经隧道, 但该语法只应服务于
   # "代理域名"; 直连域名(抖音/淘宝)经它会拿境外 DoH 解析到境外 CDN 节点。
   # 现改为国内 DNS 直出, 不再依赖节点名 —— 也顺带消除了"节点名写错 DNS 卡死"
@@ -5052,14 +5216,15 @@ write_shadowrocket_conf(){
     # 回退也钉在国内 DNS, 不走可能污染的运营商 DNS。
     echo "fallback-dns-server = 223.5.5.5,119.29.29.29"
     echo "private-ip-answer = true"
-    echo "ipv6 = false"
+    # ENABLE_IPV6=1 才放行 AAAA; 即使放行也保持 v4 优先, 避免 v6 线路质量差时拖慢。
+    echo "ipv6 = ${_v6}"
     echo "prefer-ipv6 = false"
     echo "block-quic = all-proxy"
     # 以下两项来自 Shadowrocket 官方懒人配置(lazy.conf 2026-10-15), 防 WebRTC
     # 与 UDP 绕过: stun-response-ip 让 TUN 里的 STUN 查询返回固定 IP 而非客户端
     # 真实地址, 堵住 WebRTC 泄漏本机真实 IP。这里填真实 VPS 出口 IP(见上面
     # _stun_ip), 使 WebRTC 报的公网 IP 与代理出口一致, 属地检测不再误报泄露。
-    # ipv6 整个功能已关(ipv6=false), ::1 只是环回占位, 不会被当成公网 IPv6。
+    # ::1 是环回占位(不会被当成公网 IPv6); ENABLE_IPV6=1 时同样不暴露真实 v6。
     # udp-policy-not-supported-behaviour = REJECT 让 UDP 命中不支持转发的策略时
     # 拒绝而不是直连(直连会暴露真实 IP); 本脚本节点都支持 UDP, 不会误伤。
     echo "stun-response-ip = ${_stun_ip}"
@@ -5116,16 +5281,25 @@ write_shadowrocket_conf(){
 # 换 xray 内核却正常 —— 极易被误判成"服务端坏了"或"订阅文件写错了"。
 # 服务端 Xray 版本是否 >= 指定版本($1 形如 26.9.8)。
 # 版本号来自 state.env 的 XRAY_VERSION, 可能是 latest(追最新)或空(很老的 state)。
-# 未知一律按"够新"处理: latest 在安装时就被解析成具体版本写回 state, 正常走不到。
+# 未知时先问本机二进制; 连二进制都问不到就按"老版本"处理 —— 给 <25.5.16 的
+# 内核写 MLKEM 开关会直接认证失败, 比"漏写一个开关"严重得多。
 xray_ver_ge(){
   local want="${1:-0}" v="${XRAY_VERSION:-}" a b c wa wb wc
-  case "$v" in ''|latest) return 0 ;; esac
+  case "$v" in
+    ''|latest)
+      if [ -x "${XRAY_BIN:-/usr/local/bin/xray}" ]; then
+        v=$("${XRAY_BIN:-/usr/local/bin/xray}" version 2>/dev/null \
+             | sed -n 's/.*Xray \([0-9][0-9.]*\).*/\1/p' | head -1)
+      fi
+      [ -n "$v" ] || return 1
+      ;;
+  esac
   a="${v%%.*}"; v="${v#*.}"
   b="${v%%.*}"; c="${v#*.}"; c="${c%%.*}"
   wa="${want%%.*}"; want="${want#*.}"
   wb="${want%%.*}"; wc="${want#*.}"; wc="${wc%%.*}"
-  # 解析不出来就当"够新": 宁可多写一个老客户端会忽略的字段, 也别漏掉必需的。
-  case "$a"  in ''|*[!0-9]*) return 0 ;; esac
+  # 解析不出来按老版本处理: 多写一个开关会让老内核全量认证失败。
+  case "$a"  in ''|*[!0-9]*) return 1 ;; esac
   case "$b"  in ''|*[!0-9]*) b=0 ;; esac
   case "$c"  in ''|*[!0-9]*) c=0 ;; esac
   case "$wa" in ''|*[!0-9]*) wa=0 ;; esac
@@ -5161,7 +5335,8 @@ sb_reality_ok(){
 # 不各自硬编码。clash 的 Brutal 带宽和默认节点由调用方清洗后传入 —— 以前这段
 # 内嵌在 gen_sub_files 里, 只能靠外层局部变量传递, 单独调用就没法测。
 write_clash_yaml(){
-  local out="$1" _bw_up="${2:-}" _bw_down="${3:-}" _dn="${4:-reality}"
+  local out="$1" _bw_up="${2:-}" _bw_down="${3:-}" _dn="${4:-reality}" _v6=false
+  [ "${ENABLE_IPV6:-0}" = "1" ] && _v6=true
   # 单独被调用时 PRIMARY_UUID 可能还没算, 这里自己兜一次(同 write_sb_client)。
   local PRIMARY_UUID="${PRIMARY_UUID:-$(primary_uuid)}"
   {
@@ -5171,14 +5346,14 @@ write_clash_yaml(){
     echo "log-level: info"
     # 关掉 IPv6: 客户端有公网 v6 时, 部分应用会绕过代理直连 AAAA 记录,
     # Google 一旦看到真实的中国 v6 出口就会把会话判成中国区(即"送中")
-    echo "ipv6: false"
+    echo "ipv6: ${_v6}"
     # DNS 必须自己接管。不写这段的话 Clash 会用系统 DNS(国内运营商/114),
     # 在 TUN 模式下先本地解析再把 IP 发给服务端 —— 服务端只能看到 IP,
     # Google 反向查到的就是你本地的解析结果, 于是判定成中国用户。
     # fake-ip 让所有域名拿到 198.18.x.x 的假地址, 真域名原样透传给服务端解析。
     echo "dns:"
     echo "  enable: true"
-    echo "  ipv6: false"
+    echo "  ipv6: ${_v6}"
     echo "  enhanced-mode: fake-ip"
     echo "  fake-ip-range: 198.18.0.1/16"
     echo "  fake-ip-filter:"
@@ -5498,6 +5673,14 @@ gen_sub_files(){
     fi
   fi
 
+  # IPv6 现在可选, 指南文案要跟着实际生成物走, 不能永远写"已关闭 IPv6"。
+  local v6_guide='`ipv6: false` 防 AAAA 绕过' v6_client='关 IPv6/QUIC' v6_client_short='关 IPv6'
+  if [ "${ENABLE_IPV6:-0}" = "1" ]; then
+    v6_guide='`ipv6: true` (v4 优先) 已按 ENABLE_IPV6=1 放行, 请确认客户端没有 v6 直连绕过'
+    v6_client='保留 IPv6(v4 优先), 但必须确认 v6 不直连绕过代理; QUIC 仍要关'
+    v6_client_short='IPv6 保持订阅里的放行设置, 别在客户端另开 v6 直连'
+  fi
+
   # 条件生成的订阅文件不能在指南里无条件推荐 —— 用户按图导入只会 404。
   local safe_note="" sb_rank_note=""
   if [ -z "$safe_links" ]; then
@@ -5588,19 +5771,19 @@ IP 没被整体封, 问题在 TCP/TLS 层。每步只改一处:
 拿到国内 CDN IP, 服务端只能连那个 IP, Google 看到的对端就成了国内节点。
 
 订阅已配好: \`dns.enhanced-mode: fake-ip\`(Clash)/ \`dns.final: remote\`(sing-box)
-让真域名原样送服务端解析; \`ipv6: false\` 防 AAAA 绕过。**别在客户端改回去**。
+让真域名原样送服务端解析; ${v6_guide}。**别在客户端改回去**。
 Clash 必须用 **mihomo 内核**(旧版不支持 fake-ip, 会静默回退系统 DNS)。
 
 小火箭: 先导 \`base64.txt\`(节点), 再导 \`shadowrocket.conf\`(配置, 长按「使用配置」),
 首页「全局路由」选「配置」。它已配好:
 \`FINAL,PROXY,force-remote-dns\`(境外域名不在本地解析, 服务端解析, 是防泄露主力)、
 \`dns-server = 国内 DoH\`(国内直连域名如抖音/淘宝解析到国内 CDN 节点, 开 VPN 也能刷抖音)、
-\`stun-response-ip = 你的VPS出口IP\`(WebRTC 应答填真实出口, 与代理出口一致, 属地检测不再误报泄露)、STUN 域名 REJECT-NO-DROP、关 IPv6/QUIC。
+\`stun-response-ip = 你的VPS出口IP\`(WebRTC 应答填真实出口, 与代理出口一致, 属地检测不再误报泄露)、STUN 域名 REJECT-NO-DROP、${v6_client}。
 抖音走国内 DNS、TikTok 走境外 DNS, 两端互不干扰。
 抖音的 API/HTTPDNS/视频 CDN(\`amemv.com\` / \`iesdouyin.com\` / \`bytedns.com\` /
 \`douyinvod.com\` / \`bytecdn.com\` 等已加进直连白名单; 旧配置只列 douyin.com /
 snssdk.com 会让这些请求经境外 VPS, 表现为"开 VPN 刷不了抖音", 请重新导入最新 conf)。
-只有纯节点链接才需手动核对七项(配置→通用 DNS 覆写留空或国内 DNS、关 IPv6、
+只有纯节点链接才需手动核对七项(配置→通用 DNS 覆写留空或国内 DNS、${v6_client_short}、
 禁 STUN、开 UDP 转发、指纹默认、私有 IP 应答开、全局路由选「配置」)。
 
 sing-box 用 \`singbox.json\`(1.13+)/ \`singbox-compat.json\`(1.12)。
@@ -5623,8 +5806,9 @@ IP 段历史 / PTR / 地理一致性判定。改不了的还有共享 IP 历史 
 账号行为 / SIM+GPS+语言时区。唯一技术解是让出口不是机房 IP:
 \`proxy egress socks5://用户:密码@住宅机IP:1080\`(动态 IP 配 DDNS, 两跳延迟升,
 上游挂了不自动回落以防暴露; WARP 段同样被标机房)。
-只对 reality / anytls / tuic 生效: hysteria2 由独立的 hysteria 进程承载,
-不吃 xray/sing-box 的 outbounds, 它的流量仍从本机 IP 直出。
+对 reality / ss2022 / anytls / tuic 生效: 这些协议都走 xray/sing-box 的
+outbounds, 配了上游出口就会设为默认出站; hysteria2 由独立的 hysteria 进程
+承载, 不吃 xray/sing-box 的 outbounds, 它的流量仍从本机 IP 直出。
 
 ### Claude / Anthropic: 风控看什么
 没有任何脚本能保证不封号, 能做的是把可控信号收拾干净。**最易触发封号是真实 IP
@@ -5680,7 +5864,13 @@ GUIDE
   if [ -n "$safe_links" ] && [ ! -s "$tdir/v2rayn-safe.txt" ]; then
     _sub_bad="${_sub_bad} v2rayn-safe.txt"
   fi
-  [ -z "$_sub_bad" ] || die "订阅文件生成后校验失败:${_sub_bad} —— 检查磁盘空间与 ${tdir} (proxy sub 可重试)"
+  # 返回 1 而不是 die: 安装/重置/恢复是"部署完成但有项目失败", 有 trap 回滚;
+  # 只有 cmd_sub 这类"订阅是本命令唯一目的"才把它升级成 die。内部 die 会让
+  # 外层 || die / || deploy_bad 全成死代码, 还在 state 已落盘后直接退出。
+  if [ -n "$_sub_bad" ]; then
+    err "订阅文件生成后校验失败:${_sub_bad} —— 检查磁盘空间与 ${tdir} (proxy sub 可重试)"
+    return 1
+  fi
   ok "订阅文件已生成: ${tdir}"
 }
 
@@ -6677,6 +6867,7 @@ cmd_install(){
   local deploy_bad=0
   setup_firewall || deploy_bad=1
   install_healthcheck || deploy_bad=1
+  ensure_logrotate || true
 
   save_state
   gen_links
@@ -6889,8 +7080,8 @@ cmd_name(){
   NODE_NAME="$nn"
 
   SERVER_IP="${SERVER_IP:-$(get_server_ip)}"
-  gen_links
-  gen_sub_files
+  gen_links || die "节点链接生成失败, 备注名未更新"
+  gen_sub_files || die "订阅文件生成失败, 备注名改动未生效; 请检查磁盘空间与目录权限"
   # 与 cmd_sub 同序: gen_sub_files 在 token 非法时会换新 token 和新目录,
   # 必须等它跑完再 save_state, 否则 state.env 存的还是旧 token。换 token 后
   # 订阅服务也要重启才能指向新目录, 否则用户手上链接全 404 且无从得知新 token。
@@ -6910,9 +7101,9 @@ cmd_sub(){
   load_state || die "尚未安装"
   # sub 允许本次用环境变量指定 Brutal 带宽(会由 save_state 写入 state.env, 之后沿用)。
   # load_state 会从 state.env 逐行读出各键
-  # 把环境变量冲掉, 所以按脚本开头记下的 _RAW_* 回盖。这里只回盖这两个变量,
-  # 不调用 apply_env_overrides —— 那会连带清空 DEST, 对"只重生成订阅"风险太大。
-  # 值非法就不覆盖(保留 state.env 里的原值), gen_sub_files 内还有一层兜底校验。
+  # 把环境变量冲掉, 所以按脚本开头记下的 _RAW_* 回盖。这里只回盖"订阅生成
+  # 真正依赖"的那几个变量, 不调用 apply_env_overrides —— 那会连带清空 DEST,
+  # 对"只重生成订阅"风险太大。值非法就不覆盖(保留 state.env 里的原值)。
   local _u="" _d="" _ok=1 _v
   [ "$_RAW_HY2_BW_UP"   != "__unset__" ] && _u="$_RAW_HY2_BW_UP"
   [ "$_RAW_HY2_BW_DOWN" != "__unset__" ] && _d="$_RAW_HY2_BW_DOWN"
@@ -6936,8 +7127,16 @@ cmd_sub(){
       *) warn "DEFAULT_NODE='${_RAW_DEFAULT_NODE}' 不认识(可选 reality / hy2), 本次保持原有设置不变" ;;
     esac
   fi
-  gen_links
-  gen_sub_files
+  # ENABLE_IPV6 同理: 不回盖的话 `ENABLE_IPV6=1 proxy sub` 会执行成功但
+  # 三端订阅仍按 state.env 里的 0 生成, 与用户刚给的环境变量相反。
+  if [ "$_RAW_ENABLE_IPV6" != "__unset__" ]; then
+    case "$_RAW_ENABLE_IPV6" in
+      0|1) ENABLE_IPV6="$_RAW_ENABLE_IPV6" ;;
+      *) warn "ENABLE_IPV6='${_RAW_ENABLE_IPV6}' 非法(只能是 0/1), 本次保持原有设置不变" ;;
+    esac
+  fi
+  gen_links || die "节点链接生成失败, 订阅未更新"
+  gen_sub_files || die "订阅文件生成失败, 旧订阅可能仍在提供; 请检查磁盘空间与目录权限"
   maybe_sub_http
   save_state
   print_sub_info
@@ -7201,8 +7400,12 @@ cmd_verify(){
   local tdir="${SUB_DIR:-/var/www/proxy-sub}/${SUB_TOKEN:-}"
   if [ -z "${SUB_TOKEN:-}" ] || [ ! -d "$tdir" ]; then
     echo "  跳过: 没找到订阅目录 (执行 proxy sub 重新生成订阅)"
+    # 与 dnstest 对齐: 跳过不等于通过。以前这里不置 bad, 结尾照报
+    # "订阅 DNS 已接管", 用户以为分流已经配好, 实际根本没有订阅。
+    bad=1
   else
-    local dsub=0
+    local dsub=0 _v6=false
+    [ "${ENABLE_IPV6:-0}" = "1" ] && _v6=true
     # 两份文件都缺时, 以前两个 if 全跳过、dsub 仍是 0, 末尾照报"订阅 DNS 已接管"。
     [ -f "$tdir/clash.yaml" ] || {
       printf '  %b%-10s%b clash.yaml 不存在\n' "$R" "缺失" "$N"; dsub=1; }
@@ -7210,8 +7413,8 @@ cmd_verify(){
       printf '  %b%-10s%b singbox.json 不存在\n' "$R" "缺失" "$N"; dsub=1; }
     if [ -f "$tdir/clash.yaml" ]; then
       if grep -q 'enhanced-mode:[[:space:]]*fake-ip' "$tdir/clash.yaml" \
-         && grep -q 'ipv6:[[:space:]]*false' "$tdir/clash.yaml"; then
-        printf '  %b%-10s%b clash.yaml 已启用 fake-ip + 关闭 IPv6\n' "$G" "通过" "$N"
+         && grep -qE "^ipv6:[[:space:]]*${_v6}$" "$tdir/clash.yaml"; then
+        printf '  %b%-10s%b clash.yaml 已启用 fake-ip + IPv6=${_v6}\n' "$G" "通过" "$N"
       else
         printf '  %b%-10s%b clash.yaml 缺 fake-ip/IPv6 配置\n' "$R" "缺失" "$N"; dsub=1
       fi
@@ -7962,7 +8165,8 @@ cmd_egress(){
 #   3) 经隧道取的出口 IP 与直连出口是否不同(证明解析与出口同源)
 # 测不到的部分在末尾打印成客户端清单, 不混进"通过"里。
 sub_dns_issues(){
-  local d="${1:-}" n=0 f nsblock
+  local d="${1:-}" n=0 f nsblock _v6=false
+  [ "${ENABLE_IPV6:-0}" = "1" ] && _v6=true
   f="$d/clash.yaml"
   if [ -f "$f" ]; then
     grep -qE 'enhanced-mode:[[:space:]]*fake-ip' "$f" || { echo "clash.yaml 没开 fake-ip"; n=$((n+1)); }
@@ -7978,7 +8182,7 @@ sub_dns_issues(){
     grep -q 'nameserver-policy:' "$f" || { echo "clash.yaml 缺 nameserver-policy(国内域名会绕远)"; n=$((n+1)); }
     grep -q 'geosite:cn' "$f" || { echo "clash.yaml 的 nameserver-policy 没覆盖国内域名"; n=$((n+1)); }
     grep -q 'proxy-server-nameserver:' "$f" || { echo "clash.yaml 缺 proxy-server-nameserver(解析节点域名会走系统 DNS)"; n=$((n+1)); }
-    grep -qE '^ipv6:[[:space:]]*false' "$f" || { echo "clash.yaml 没关 IPv6(AAAA 会绕过代理)"; n=$((n+1)); }
+    grep -qE "^ipv6:[[:space:]]*${_v6}$" "$f" || { echo "clash.yaml 的 IPv6 开关与 ENABLE_IPV6=${ENABLE_IPV6:-0} 不一致"; n=$((n+1)); }
   else
     echo "clash.yaml 不存在"; n=$((n+1))
   fi
@@ -7991,22 +8195,28 @@ sub_dns_issues(){
     grep -q '^dns-direct-system = false$' "$f" || { echo "shadowrocket.conf 允许系统 DNS 直连"; n=$((n+1)); }
     grep -q '^fallback-dns-server = ' "$f" || { echo "shadowrocket.conf 缺官方 fallback-dns-server 字段"; n=$((n+1)); }
     grep -q '^FINAL,PROXY,force-remote-dns$' "$f" || { echo "shadowrocket.conf 缺 force-remote-dns 兜底(域名会在本地解析)"; n=$((n+1)); }
-    grep -qE '^ipv6 = false$' "$f" || { echo "shadowrocket.conf 没关 IPv6"; n=$((n+1)); }
+    grep -qE "^ipv6 = ${_v6}$" "$f" || { echo "shadowrocket.conf 的 IPv6 开关与 ENABLE_IPV6=${ENABLE_IPV6:-0} 不一致"; n=$((n+1)); }
   else
     echo "shadowrocket.conf 不存在"; n=$((n+1))
   fi
-  f="$d/singbox.json"
-  if [ -f "$f" ]; then
-    grep -q '"final": "remote"' "$f" || { echo "singbox.json 的 DNS 没走 remote(等于本地解析)"; n=$((n+1)); }
-    grep -q '"hijack-dns"' "$f" || { echo "singbox.json 没劫持 DNS"; n=$((n+1)); }
-    grep -q '"strategy": "ipv4_only"' "$f" || { echo "singbox.json 没限 ipv4_only(AAAA 会绕过)"; n=$((n+1)); }
-    grep -q '"outbound": "direct"' "$f" || { echo "singbox.json 没有国内直连域名规则(国内站会绕代理)"; n=$((n+1)); }
-    if grep -q '"tag": "remote"[^}]*"detour": "direct"' "$f"; then
-      echo "singbox.json 的 remote DNS 走了 direct(等于本地解析)"; n=$((n+1))
+  # 1.13+ 用 singbox.json, 1.12 用 singbox-compat.json; 两份都发给了用户,
+  # 以前只查前者, compat 写坏/缺失时 dnstest 仍报"三端 DNS 齐全"。
+  local _sbv6="ipv4_only" sbfile
+  [ "${ENABLE_IPV6:-0}" = "1" ] && _sbv6="prefer_ipv4"
+  for sbfile in singbox.json singbox-compat.json; do
+    f="$d/$sbfile"
+    if [ -f "$f" ]; then
+      grep -q '"final": "remote"' "$f" || { echo "$sbfile 的 DNS 没走 remote(等于本地解析)"; n=$((n+1)); }
+      grep -q '"hijack-dns"' "$f" || { echo "$sbfile 没劫持 DNS"; n=$((n+1)); }
+      grep -q "\"strategy\": \"${_sbv6}\"" "$f" || { echo "$sbfile 的 DNS 策略与 ENABLE_IPV6=${ENABLE_IPV6:-0} 不一致"; n=$((n+1)); }
+      grep -q '"outbound": "direct"' "$f" || { echo "$sbfile 没有国内直连域名规则(国内站会绕代理)"; n=$((n+1)); }
+      if grep -q '"tag": "remote"[^}]*"detour": "direct"' "$f"; then
+        echo "$sbfile 的 remote DNS 走了 direct(等于本地解析)"; n=$((n+1))
+      fi
+    else
+      echo "$sbfile 不存在"; n=$((n+1))
     fi
-  else
-    echo "singbox.json 不存在"; n=$((n+1))
-  fi
+  done
   return "$n"
 }
 
@@ -8545,9 +8755,12 @@ cmd_audit(){
   hr
   echo -e "${M}客户端侧检查清单 (服务端改不了, 但直接影响账号安全)${N}"
   hr
-  cat <<'CHECK'
+  local v6_check='[ ] 关闭 IPv6           手机/电脑网络设置里关掉, 避免绕过代理'
+  [ "${ENABLE_IPV6:-0}" = "1" ] \
+    && v6_check='[ ] IPv6 放行           订阅已按 ENABLE_IPV6=1 放行, 别在客户端另开 v6 直连'
+  cat <<CHECK
   [ ] 关闭 WebRTC         浏览器里 WebRTC 会绕过代理暴露真实 IP
-  [ ] 关闭 IPv6           手机/电脑网络设置里关掉, 避免绕过代理
+  ${v6_check}
   [ ] DNS 别乱改         小火箭只有一个 DNS 覆写且全局生效, 填境外 DNS 会让
                           GEOIP 分流把国内流量也判成国外; 留空最稳
                          v2rayN 有直连/远程两个入口, 才需要分开填
@@ -8997,11 +9210,13 @@ cmd_restore(){
   local fw_bad=0
   setup_firewall || fw_bad=1
   install_healthcheck || true
+  ensure_logrotate || true
   stop_unused_services
   save_state
   gen_links
   # 换 VPS 后 IP 必变: 订阅生成失败会让用户导入旧 IP 的订阅, 却被告知"恢复完成"。
-  gen_sub_files || warn "订阅生成失败, 请手动执行一次: proxy sub"
+  # 这里必须中止并走回滚, 不能只警告 —— 旧 IP 的订阅比没有订阅更危险。
+  gen_sub_files || die "订阅生成失败, 恢复未完成, 已回滚; 请检查磁盘空间与目录权限"
   maybe_sub_http
   save_state
   # 恢复后必须重写 /root/proxy-info.txt: 备份包里那份是旧 IP 的, 新机器上
@@ -9158,8 +9373,8 @@ change_dest(){
 
   SERVER_IP="${SERVER_IP:-$(get_server_ip)}"
   save_state
-  gen_links
-  gen_sub_files
+  gen_links || die "节点链接生成失败, 换站未完成, 已回滚"
+  gen_sub_files || die "订阅文件生成失败, 换站未完成, 已回滚"
   maybe_sub_http
   save_state
   write_info_file
@@ -9231,8 +9446,8 @@ cmd_reset(){
     wait_active sing-box || die "sing-box 重启失败, 查看: journalctl -u sing-box -n 30"
   fi
   save_state
-  gen_links
-  gen_sub_files || warn "订阅生成失败, 请手动执行一次: proxy sub"
+  gen_links || die "节点链接生成失败, 重置未完成, 已回滚"
+  gen_sub_files || die "订阅生成失败, 重置未完成, 已回滚; 请检查磁盘空间与目录权限"
   maybe_sub_http
   save_state
   trap - EXIT
@@ -9486,8 +9701,9 @@ maybe_self_update(){
   fi
   # 记下来, 后面的 hint_script_update 直接复用, 不用再下一次
   _PN_REMOTE_VER="$rv"
-  # 同版本也要往下走: 发布策略是"对外永远 v1.0, 重发覆盖旧 tag/Release",
-  # 同号不同内容是常态。只比版本号的话自动更新永远不会触发, 老机器一辈子跑旧代码。
+  # 同版本也要往下走: v1.0 时代采用"覆盖同一 tag/Release"的发布方式,
+  # 老机器上的 v1.0 可能内容各异。只比版本号的话那些机器永远收不到修复。
+  # v1.1 起版本严格递增并发布不可变 tag, 同号内容比对仍保留作兼容兜底。
   # 远端比本地旧才真的返回(不降级)。
   local same_ver=0
   if [ "$rv" = "$SCRIPT_VERSION" ]; then
@@ -9541,6 +9757,15 @@ maybe_self_update(){
   # 文件毫无意义, 还会白白刷新 .prev 回滚点。
   if [ "$same_ver" = "1" ] && same_script_content "$tmp" "$self"; then
     rm -f "$tmp"
+    return 0
+  fi
+
+  # 独立信任校验: 前面那些都是下载物自证, 这里再拿仓库里的哈希清单(以及
+  # 可选 GPG 签名)交叉核对。严格模式下拿不到清单也拒绝; 宽松模式只警告。
+  # 自动更新是非致命路径, 校验不过就继续用本机已有的脚本, 不中止部署。
+  if ! verify_script_trust "$tmp"; then
+    rm -f "$tmp"
+    warn "下载脚本未通过独立信任校验, 继续使用本机 v${SCRIPT_VERSION}"
     return 0
   fi
 
@@ -9771,6 +9996,14 @@ cmd_update(){
       chmod 755 "$self" 2>/dev/null
       ln -sf "$self" "/usr/local/bin/${APP_NAME}" 2>/dev/null
       ok "已回滚到上一版: $(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/v\1/p' "$self" | head -1)"
+      # 只换脚本不够: 新版本可能改过 healthcheck.sh / server.py / systemd unit。
+      # 正向更新会跑 __refresh_units, 回滚必须对称, 否则脚本旧了、单元还是新的,
+      # verify 按旧脚本检查还会全绿, 故障却一直在。老版本没这个入口时忽略即可。
+      if FORCE_UNIT_REFRESH=1 bash "$self" __refresh_units >/dev/null 2>&1; then
+        ok "已同步回滚由脚本管理的服务单元 / 健康检查"
+      else
+        warn "旧版本没有单元刷新入口或刷新失败, 服务单元保持原样"
+      fi
       return 0 ;;
   esac
 
@@ -9800,11 +10033,10 @@ cmd_update(){
     die "下载到的文件不是本脚本(缺少身份标记), 已丢弃"
   fi
 
-  # 版本号相同就是"已是最新"? 不够 —— 本项目的发布策略是"对外永远 v1.0,
-  # 每次重发覆盖旧 tag/Release", 同号不同内容是常态而不是意外。
-  # 只比版本号的后果: proxy update 永远回"已经是最新版, 无需更新", 菜单 y 一样,
-  # 所有修复都进不了已装的机器(用户机器上跑的还是几个月前有 bug 的那份)。
-  # 所以同号时再比内容哈希: 内容不同 = 同版本重发, 照常替换; 相同才叫最新。
+  # 版本号相同就是"已是最新"? 不够 —— v1.0 时代采用覆盖同一 tag/Release 的
+  # 发布方式, 同号不同内容在老机器上是常态。只比版本号会让那些机器永远
+  # 停在几个月前有 bug 的那一份。v1.1 起版本严格递增, 这里保留同号内容比对
+  # 作为兼容兜底: 内容不同照常替换, 完全相同才叫最新。
   local same_ver=0
   if [ "$newv" = "$cur" ]; then
     if same_script_content "$tmp" "$self" && [ "$force" = "0" ]; then
@@ -9846,6 +10078,10 @@ cmd_update(){
     esac
     return 0
   fi
+
+  # 独立信任校验必须在覆盖前完成: 清单不符/签名无效直接拒绝, 本机脚本保持原样。
+  # 严格模式下连"清单拿不到"也拒绝; 宽松模式只警告, 保持老机器可用。
+  verify_script_trust "$tmp" || { rm -f "$tmp"; die "下载脚本未通过独立信任校验, 已保留本机版本"; }
 
   # 用 mv 而不是重定向覆盖: bash 是边读边执行脚本文件的, 就地覆盖会让正在跑的
   # 这一份读到半新半旧的内容。mv 换 inode, 当前进程继续读旧 inode, 不受影响。
@@ -9907,11 +10143,24 @@ atomic_restore_xray_bin(){
 
 cmd_upgrade(){
   need_root
+  # 参数形式:
+  #   proxy upgrade [latest|版本号|--rollback]      兼容旧用法, 只升 Xray
+  #   proxy upgrade xray [latest|版本号|--rollback] 显式目标
+  # hy2 / sing-box 的内核升级走 install(会按版本变量重建服务), 这里明确拒绝,
+  # 不再让命令名字暗示"升级所有内核"。
+  local kind="${1:-}" target="${2:-}" asset tmp sha_arch
+  case "$kind" in
+    hy2|hysteria2|sb|singbox|sing-box)
+      die "proxy upgrade 只管 Xray。升级 hysteria2 / sing-box 请执行: bash $(self_hint) install (幂等, 凭据不变)" ;;
+    xray|xray-core)
+      [ -n "$target" ] || target="latest" ;;
+    *) target="$kind" ;;
+  esac
+  [ -n "$target" ] || target="latest"
   # 不 load_state 的话 proto_on reality 会用默认值恒真: 纯 hy2 节点执行 upgrade
   # 会装出一个没有 service / 配置的孤儿 xray, 再误报"启动失败且无备份"。
   load_state || die "尚未安装"
   proto_on reality || die "当前未启用 REALITY, 没有可升级的 xray 内核"
-  local target="${1:-latest}" asset tmp sha_arch
   case "$(uname -m)" in
     x86_64|amd64)  asset="Xray-linux-64.zip";        sha_arch="64" ;;
     aarch64|arm64) asset="Xray-linux-arm64-v8a.zip"; sha_arch="arm64" ;;
@@ -9944,11 +10193,18 @@ cmd_upgrade(){
     ok "已回滚: $($XRAY_BIN version 2>/dev/null | head -1)"
     # 与升级成功分支对称: 订阅里的 MLKEM 开关 / REALITY 出口按 XRAY_VERSION 决定。
     # 只回退内核与 state 却不重生成, 客户端仍拿"新版"配置连旧内核, 回滚不彻底。
-    if ( gen_links && gen_sub_files >/dev/null 2>&1 ); then
+    # 不能放 subshell: gen_sub_files 在 token 非法时会轮换 SUB_TOKEN 并换新目录,
+    # 子 shell 里的赋值出不来, 后面 save_state 又把旧 token 写回去, 链接全 404。
+    if gen_links && gen_sub_files >/dev/null 2>&1; then
+      maybe_sub_http
+      save_state
       ok "订阅已按回滚后的内核版本重新生成, 客户端重新导入即可"
     else
       warn "订阅重新生成失败, 请手动执行: proxy sub"
     fi
+    # 二进制版本与订阅都变了, info 文件里的版本号/链接也必须跟着回退,
+    # 否则用户看到的还是升级前的那一行, 排障时会被带偏。
+    write_info_file
     return 0
   fi
 
@@ -10044,8 +10300,11 @@ cmd_upgrade(){
   update_state_kv XRAY_VERSION "$XRAY_VERSION"
   # clash.yaml 里的 reality-opts(MLKEM 开关)是按 XRAY_VERSION 决定的。升完内核
   # 不重新生成, 手上的订阅还是按旧版本写的 —— 客户端表现为"认证失败", 而
-  # 脚本刚刚才提示"用 clash.yaml 即可"。放子 shell 里跑, 失败也不影响已完成的升级。
-  if ( gen_links && gen_sub_files >/dev/null 2>&1 ); then
+  # 脚本刚刚才提示"用 clash.yaml 即可"。if 已经兜住失败, 不必再开 subshell ——
+  # subshell 会吞掉 gen_sub_files 轮换的 SUB_TOKEN, 让 state 与订阅目录对不上。
+  if gen_links && gen_sub_files >/dev/null 2>&1; then
+    maybe_sub_http
+    save_state
     ok "订阅已按新内核版本重新生成, 客户端重新导入即可"
   else
     warn "订阅重新生成失败, 请手动执行: proxy sub"
@@ -10602,7 +10861,8 @@ Proxy Node Installer v${SCRIPT_VERSION} (${BUILD_DATE})
   update [命令]    更新脚本自身: 无参数=只更新, update install=更新后立刻重新部署
                    update --force = 无视版本/内容判断强制重写(自更新失效时用)
                    update rollback = 回滚到上一版
-  upgrade [版本]   升级 Xray 内核; 无参数=最新版; --rollback 回滚上一版
+  upgrade [xray] [版本]  升级 Xray 内核(只管 Xray); 无参数=最新版; --rollback 回滚上一版
+                   hysteria2 / sing-box 内核请用 install(幂等, 凭据不变)更新
   version          显示脚本版本
 
 首次安装可用的环境变量:
@@ -10614,6 +10874,7 @@ Proxy Node Installer v${SCRIPT_VERSION} (${BUILD_DATE})
   REALITY_DEST=www.bing.com      指定伪装站(留空=自动挑选)
   REALITY_DEST=random            重新随机挑一个(已装好的机器换 SNI 用这个)
   ENABLE_OBFS=1                  开启 hy2 salamander 混淆
+  ENABLE_IPV6=1                  订阅放行 IPv6(v4 优先); 默认 0 全关防 AAAA 绕过
   HY2_HOP=20000-30000            hy2 UDP 端口跳跃
   HY2_INSECURE=1                 关闭证书固定, 退回 insecure(不推荐)
   HY2_BW_UP=50 HY2_BW_DOWN=300   Hysteria2 Brutal 带宽(Mbps); 留空=默认 BBR
@@ -10660,6 +10921,11 @@ main(){
     echo "需要 bash 4 及以上(当前 ${BASH_VERSION:-unknown})。Debian/Ubuntu/CentOS 自带即满足。" >&2
     exit 1
   fi
+  # 查询类命令走宽松凭据校验; 安装/重置/换站/订阅生成等会落盘的命令保持强校验。
+  case "${1:-}" in
+    info|status|verify|check|audit|dnstest|dns|diag|diagnose|version|selftest|test|speed|perf|logs)
+      PN_QUERY_MODE=1 ;;
+  esac
   # 部署类入口先把自己对齐到最新版, 再进真正的流程。
   #
   # 必须放在 case 之前, 不能塞进 cmd_install: 向导和菜单是先在 shell 变量里
@@ -10680,9 +10946,11 @@ main(){
   # save_state: 把读进来的旧凭据连同新字段一起写回去。与 install / update
   # 并发时会把刚生成的新 UUID / SUB_TOKEN 覆盖成旧值, 磁盘配置是新凭据、
   # state 是旧凭据 —— 客户端全部握手失败。必须一起进锁。
+  # backup 只读磁盘, 但 tar 会跨多个文件抓快照; 与 install/reset 并发会打包到
+  # 半更新的 state / 证书, 拿去迁移就是一份"看着完整、实际不可用"的备份。
   case "${1:-}" in
     install|fresh|upgrade|reset|clean|uninstall|purge|update|selfupdate|restore|optimize|opt|\
-    sub|name|user|egress)
+    sub|name|user|egress|backup|rule)
       acquire_lock ;;
   esac
 
@@ -10719,7 +10987,7 @@ main(){
     optimize|opt)   cmd_optimize "${2:-all}" ;;
     timezone|tz)    cmd_timezone "${2:-}" ;;
     wizard|setup)   wizard ;;
-    upgrade)        cmd_upgrade "${2:-}" ;;
+    upgrade)        cmd_upgrade "${2:-}" "${3:-}" ;;
     update|selfupdate) shift; cmd_update "$@" ;;
     # 内部命令, 不进 usage: 由 cmd_update 用新脚本进程调用, 重写内嵌产物。
     # 不能在本进程里调那些函数 —— 内存里还是旧版代码。
