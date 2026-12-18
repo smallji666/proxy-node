@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 410" width="680" height="410" role="img" aria-label="proxy-node 管理菜单界面">
+  <title>proxy-node 管理菜单</title>
+  <desc>执行 proxy 后看到的交互菜单，按 setup.sh 里 menu() 的真实文案排版绘制。</desc>
+  <defs>
+    <clipPath id="win"><rect x="1" y="1" width="678" height="408" rx="10"/></clipPath>
+  </defs>
+  <g clip-path="url(#win)">
+    <rect x="1" y="1" width="678" height="408" fill="#1e1e1e"/>
+    <rect x="1" y="1" width="678" height="34" fill="#2d2d2d"/>
+  </g>
+  <circle cx="20" cy="18" r="5.5" fill="#ff5f56"/>
+  <circle cx="38" cy="18" r="5.5" fill="#ffbd2e"/>
+  <circle cx="56" cy="18" r="5.5" fill="#27c93f"/>
+  <text x="340" y="22" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#9a9a9a">proxy-node v1.3 — root@vps</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" fill="#d4d4d4">
+    <text x="22" y="56" fill="#c586c0">============================================</text>
+    <text x="22" y="70"><tspan fill="#c586c0">   Proxy Node 管理菜单</tspan><tspan fill="#858585">   v1.3</tspan></text>
+    <text x="22" y="84" fill="#c586c0">============================================</text>
+    <text x="22" y="98"><tspan fill="#858585">  脚本</tspan> /usr/local/bin/proxy</text>
+    <text x="22" y="112"><tspan>  节点 </tspan><tspan fill="#89d185">My-Node</tspan><tspan>   IP 203.0.113.9  </tspan><tspan fill="#858585">VLESS/443 HY2/443</tspan></text>
+    <text x="22" y="126"><tspan>  SNI  www.kernel.org</tspan><tspan fill="#858585">  (Kernel.org)</tspan></text>
+    <text x="22" y="154"><tspan fill="#89d185">  1) 一键部署 Reality + Hysteria2</tspan><tspan fill="#858585">   (推荐: TCP/UDP 双保险, 直接开装)</tspan></text>
+    <text x="22" y="168">  2) 部署向导 (选协议 / 换协议 / 重新部署)</text>
+    <text x="22" y="182">  3) 查看节点信息与链接</text>
+    <text x="22" y="196">  4) 重新生成订阅文件</text>
+    <text x="22" y="210">  5) 服务状态</text>
+    <text x="22" y="224">  p) 实时流量统计 (只读)</text>
+    <text x="22" y="238">  g) 协议增量管理 (add/rm, 不改其他协议)</text>
+    <text x="22" y="252">  6) 重启服务</text>
+    <text x="22" y="266">  7) 实时日志 (xray)</text>
+    <text x="22" y="280">  8) 实时日志 (hysteria2)</text>
+    <text x="22" y="294">  l) 实时日志 (sing-box: ss2022/anytls/tuic)</text>
+    <text x="22" y="308">  9) 线路体检 (出口 IP / PTR / 时间 / 客户端清单)</text>
+    <text x="22" y="322" fill="#858585">  ...</text>
+    <text x="22" y="336"><tspan>  y) 更新脚本 </tspan><tspan fill="#858585">(当前 v1.3; 一直敲 proxy 会一直跑旧代码)</tspan></text>
+    <text x="22" y="350">  0) 退出</text>
+    <text x="22" y="378" fill="#4ec9b0">请选择: </text>
+  </g>
+</svg>

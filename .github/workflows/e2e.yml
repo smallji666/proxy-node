@@ -1,0 +1,35 @@
+name: E2E (self-hosted)
+
+# 真机冒烟不在 GitHub 托管 runner 上跑: 它会真的装 systemd 服务、改防火墙,
+# 只能在专门的、可随时重装的机器上做。runner 需带 label: vps-smoke,
+# 且机器上预先写好 /etc/proxy-node-e2e-allowed (内容 proxy-node-e2e-ok)。
+on:
+  schedule:
+    - cron: "23 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: 真机安装 / 服务 / 订阅 / 自检
+    runs-on: [self-hosted, linux, vps-smoke]
+    timeout-minutes: 30
+    env:
+      PN_E2E_CONFIRM: "1"
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 确认专用机器标记
+        shell: bash
+        run: |
+          test -f /etc/proxy-node-e2e-allowed || {
+            echo "缺少 /etc/proxy-node-e2e-allowed, 拒绝在普通机器上跑 E2E"; exit 1; }
+          grep -qx 'proxy-node-e2e-ok' /etc/proxy-node-e2e-allowed || {
+            echo "标记内容不对, 拒绝运行"; exit 1; }
+
+      - name: 真机冒烟
+        shell: bash
+        run: bash test/e2e-smoke.sh

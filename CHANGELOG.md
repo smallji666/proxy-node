@@ -1,0 +1,13 @@
+# 变更记录
+
+## v1.0
+
+首个公开版本（2026-12-19）。
+
+- 一条命令在 VPS 部署 Reality / Hysteria2 / SS2022 / AnyTLS / TUIC 五协议：幂等安装、协议级增删（`proxy proto`）、多设备凭据单独吊销。
+- 三端订阅（v2rayN / 小火箭 / Clash·mihomo·FlClash / sing-box）自带 DNS 分流、fake-ip 与国内直连清单（内置 + 用户 + 远程全量 8200+，支持 geosite 同步与远程更新）。
+- 二进制 SHA-256 / 官方哈希 / 证书指纹固定 / systemd 沙箱 / 订阅 token 常量时间比较 / 订阅服务不列目录。
+- 在线命令生成器（`docs/index.html`）：端口范围、字符白名单、TCP/UDP 端口冲突即时校验。
+- 管理命令：`sub`、`rule`、`proto`、`user`、`egress`、`verify`、`dnstest`、`selftest`、`speed`、`diag`、`backup`、`restore`、`update`、`upgrade`、`dest`、`traffic`、`audit`、`optimize`、`clean` 等。
+- 自更新带 `setup.sh.sha256` 清单校验与可选 GPG 验签；`restore` 带持久化回滚日志；健康检查覆盖 xray / hysteria2 / sing-box / proxy-sub / hy2-hop。
+- 回归：`test/run.sh` 全量 1511 PASS / 0 FAIL，`shellcheck -S warning` 全脚本 0 告警。
