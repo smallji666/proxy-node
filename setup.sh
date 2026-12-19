@@ -11573,6 +11573,215 @@ deploy_preset(){
   cmd_install
 }
 
+# ---------------- 管理菜单 ----------------
+# 一级菜单只留 7 项 + 退出: 原来 22 项平铺一屏, 最常用的"看链接 / 重启"
+# 也要从头扫到尾, 新功能只能继续往下堆。这里按用途收进二级菜单, 每个选项
+# 仍调用原来的命令, proxy <子命令> 的用法与输出完全不变。
+
+menu_info(){
+  local c=""
+  while true; do
+    echo
+    echo -e "${M}== 节点信息与订阅 ==${N}"
+    echo "  1) 查看节点信息与链接"
+    echo "  2) 重新生成订阅文件"
+    echo "  3) 改节点备注名 (只改客户端显示, 不用重装)"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) cmd_info ;;
+      2) cmd_sub ;;
+      3) cmd_name ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
+menu_service(){
+  local c=""
+  while true; do
+    echo
+    echo -e "${M}== 服务与日志 ==${N}"
+    echo "  1) 服务状态 (监听端口 / 进程)"
+    echo "  2) 重启服务"
+    echo "  3) 实时流量统计 (只读)"
+    echo "  4) 实时日志: xray"
+    echo "  5) 实时日志: hysteria2"
+    echo "  6) 实时日志: sing-box (ss2022/anytls/tuic)"
+    echo "  7) 实时日志: 端口跳跃 (hy2-hop)"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) cmd_status ;;
+      2) cmd_restart ;;
+      3) cmd_traffic ;;
+      4) cmd_logs xray ;;
+      5) cmd_logs hy2 ;;
+      6) cmd_logs sb ;;
+      7) cmd_logs hop ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
+menu_proto(){
+  local c="" p=""
+  while true; do
+    echo
+    echo -e "${M}== 协议与设备 ==${N}"
+    echo "  1) 查看当前协议组合"
+    echo "  2) 添加协议 (增量, 不动其他协议)"
+    echo "  3) 移除协议 (增量, 至少保留一个)"
+    echo "  4) 设备凭据 (多设备 UUID / 单独吊销)"
+    echo "  5) 重置凭据 (换 UUID/密钥, 需重新导入)"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) cmd_proto list ;;
+      2)
+        read_tty "  要添加的协议 (reality/hy2/ss2022/anytls/tuic): " p ""
+        if [ -n "$p" ]; then cmd_proto add "$p"; fi ;;
+      3)
+        read_tty "  要移除的协议 (reality/hy2/ss2022/anytls/tuic): " p ""
+        if [ -n "$p" ]; then cmd_proto rm "$p"; fi ;;
+      4) cmd_user list ;;
+      5) cmd_reset ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
+menu_check(){
+  local c=""
+  while true; do
+    echo
+    echo -e "${M}== 体检与诊断 ==${N}"
+    echo "  1) 线路体检 (出口 IP / PTR / 时间 / 客户端清单)"
+    echo "  2) 安全自检 (二进制指纹 / 配置 / 凭据权限)"
+    echo "  3) DNS 泄露自检 (订阅 DNS / DoH / 出口同源)"
+    echo "  4) 逐协议自测 (用订阅配置真连一次)"
+    echo "  5) 速度体检 (BBR / 拥塞控制 / 默认节点)"
+    echo "  6) 诊断报告 (用不了时跑这个, 凭据自动脱敏)"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) cmd_audit ;;
+      2) cmd_verify ;;
+      3) cmd_dnstest ;;
+      4) cmd_selftest ;;
+      5) cmd_speed ;;
+      6) cmd_diag ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
+menu_node(){
+  local c=""
+  while true; do
+    echo
+    echo -e "${M}== 节点设置 ==${N}"
+    echo "  1) 伪装目标站 (当前 SNI / 看候选 / 换站)"
+    echo "  2) 上游出口代理 (住宅 IP)"
+    echo "  3) 国内直连名单 (查看 / 检查 / 增删 / 更新 / geosite)"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) cmd_dest ;;
+      2) cmd_egress ;;
+      3) cmd_rule list ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
+menu_kernel(){
+  local c=""
+  while true; do
+    echo
+    echo -e "${M}== 升级内核 ==${N}"
+    echo "  1) 升级 Xray 到最新版"
+    echo "  2) 回滚 Xray 到上一版"
+    echo "  3) 升级 hysteria2 到最新版"
+    echo "  4) 升级 sing-box 到最新版"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) cmd_upgrade ;;
+      2) cmd_upgrade xray --rollback ;;
+      3) cmd_upgrade hy2 ;;
+      4) cmd_upgrade singbox ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
+menu_maint(){
+  local c="" p=""
+  while true; do
+    echo
+    echo -e "${M}== 系统与维护 ==${N}"
+    echo "  1) 一键优化 VPS (BBR / 内核参数 / swap / 时间同步)"
+    echo "  2) 设置时区 (按机器所在地区)"
+    echo "  3) 备份配置 (迁移到新 VPS 用)"
+    echo "  4) 从备份恢复 (换 VPS 时用)"
+    echo -e "  5) 更新脚本 ${D}(当前 v${SCRIPT_VERSION}; 一直敲 proxy 会一直跑旧代码)${N}"
+    echo "  6) 升级内核 (Xray / hysteria2 / sing-box)"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) cmd_optimize all ;;
+      2) cmd_timezone ;;
+      3) cmd_backup ;;
+      4)
+        read_tty "  备份文件路径: " p ""
+        if [ -n "$p" ]; then cmd_restore "$p"; fi ;;
+      5) cmd_update ;;
+      6) menu_kernel ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
+menu_deploy(){
+  local c=""
+  while true; do
+    echo
+    echo -e "${M}== 部署与清理 ==${N}"
+    echo -e "  ${G}1) 一键部署 Reality + Hysteria2${N} ${D}(推荐: TCP/UDP 双保险)${N}"
+    echo "  2) 部署向导 (选协议 / 换协议 / 重新部署)"
+    echo "  3) 清理并全新安装 (换新凭据, 端口冲突时用)"
+    echo "  4) 清除所有配置 / 卸载 (保留 proxy 命令)"
+    echo "  0) 返回"
+    echo
+    read_tty "${B}请选择: ${N}" c "0" || return 0
+    case "$c" in
+      1) deploy_preset "reality,hy2" ;;
+      2) wizard ;;
+      # 和 wizard / deploy_preset 一样, 部署前先对齐版本。export 是因为
+      # maybe_self_update 在有新版时会 exec 换进程, 不导出去 CLEAN 就丢了。
+      3) CLEAN=1; export CLEAN; maybe_self_update install; cmd_install ;;
+      4) cmd_clean ;;
+      0|q|Q|"") return 0 ;;
+      *) warn "无效选择" ;;
+    esac
+  done
+}
+
 menu(){
   while true; do
     echo
@@ -11596,63 +11805,25 @@ menu(){
       echo -e "  ${Y}尚未安装${N}"
     fi
     echo
-    echo -e "  ${G}1) 一键部署 Reality + Hysteria2${N}   ${D}(推荐: TCP/UDP 双保险, 直接开装)${N}"
-    echo "  2) 部署向导 (选协议 / 换协议 / 重新部署)"
-    echo "  3) 查看节点信息与链接"
-    echo "  4) 重新生成订阅文件"
-    echo "  5) 服务状态"
-    echo "  p) 实时流量统计 (只读)"
-    echo "  g) 协议增量管理 (add/rm, 不改其他协议)"
-    echo "  6) 重启服务"
-    echo "  7) 实时日志 (xray)"
-    echo "  8) 实时日志 (hysteria2)"
-    echo "  l) 实时日志 (sing-box: ss2022/anytls/tuic)"
-    echo "  9) 线路体检 (出口 IP / PTR / 时间 / 客户端清单)"
-    echo "  n) 改节点备注名 (只改客户端显示, 不用重装)"
-    echo "  x) 伪装目标站 (当前 SNI / 看全部候选 / 换站)"
-    echo "  v) 安全自检 (二进制指纹 / 配置 / 凭据权限)"
-    echo "  d) 诊断报告 (用不了时跑这个, 凭据自动脱敏)"
-    echo "  a) 设备凭据 (多设备 UUID / 单独吊销)"
-    echo "  r) 重置凭据 (换 UUID/密钥, 需重新导入)"
-    echo "  b) 备份配置 (迁移到新 VPS 用)"
-    echo "  t) 一键优化 VPS (BBR / 内核参数 / swap / 时间同步)"
-    echo "  z) 设置时区 (按机器所在地区设)"
-    echo -e "  y) 更新脚本 ${D}(当前 v${SCRIPT_VERSION}; 一直敲 proxy 会一直跑旧代码)${N}"
-    echo "  f) 清理并全新安装 (换新凭据, 端口冲突时用)"
-    echo "  c) 清除所有配置 (端口被占用时用这个)"
-    echo "  u) 卸载 (等同清除; proxy 命令保留)"
+    echo "  1) 节点信息与订阅   (链接 / 重新生成订阅 / 改备注名)"
+    echo "  2) 服务与日志       (状态 / 重启 / 流量 / 实时日志)"
+    echo "  3) 协议与设备       (增删协议 / 多设备凭据 / 重置凭据)"
+    echo "  4) 体检与诊断       (线路 / 安全 / DNS / 自测 / 诊断报告)"
+    echo "  5) 节点设置         (伪装站 / 上游出口 / 国内直连名单)"
+    echo "  6) 系统与维护       (优化 / 时区 / 备份恢复 / 更新 / 升级内核)"
+    echo "  7) 部署与清理       (一键部署 / 向导 / 全新安装 / 清除配置)"
     echo "  0) 退出"
     echo
     local c=""
     read_tty "${B}请选择: ${N}" c "0"
     case "$c" in
-      1) deploy_preset "reality,hy2" ;;
-      2) wizard ;;
-      3) cmd_info ;;
-      4) cmd_sub ;;
-      5) cmd_status ;;
-      p|P) cmd_traffic ;;
-      g|G) cmd_proto list ;;
-      6) cmd_restart ;;
-      7) cmd_logs xray ;;
-      8) cmd_logs hy2 ;;
-      l|L) cmd_logs sb ;;
-      9) cmd_audit ;;
-      n|N) cmd_name ;;
-      x|X) cmd_dest ;;
-      v|V) cmd_verify ;;
-      d|D) cmd_diag ;;
-      a|A) cmd_user list ;;
-      r|R) cmd_reset ;;
-      b|B) cmd_backup ;;
-      t|T) cmd_optimize all ;;
-      z|Z) cmd_timezone ;;
-      y|Y) cmd_update ;;
-      # 和 wizard / deploy_preset 一样, 部署前先对齐版本。export 是因为
-      # maybe_self_update 在有新版时会 exec 换进程, 不导出去 CLEAN 就丢了。
-      f|F) CLEAN=1; export CLEAN; maybe_self_update install; cmd_install ;;
-      c|C) cmd_clean ;;
-      u|U) cmd_clean ;;
+      1) menu_info ;;
+      2) menu_service ;;
+      3) menu_proto ;;
+      4) menu_check ;;
+      5) menu_node ;;
+      6) menu_maint ;;
+      7) menu_deploy ;;
       0|q|Q) exit 0 ;;
       *) warn "无效选择" ;;
     esac

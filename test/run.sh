@@ -316,6 +316,11 @@ yesno "bash 低于 4 时明确报版本问题" "$(has "$CODE" '需要 bash 4 及
 yesno "update 支持 --force" "$(has "$CODE" '--force|-f|force) force=1')"
 yesno "--force 只跳过新旧判断, 保留语法闸门" "$(has "$CODE" '语法检查失败, 已丢弃(可能是网络劫持或文件不完整)')"
 yesno "README 说明老机器要先重跑安装命令" "$(has "$(cat README.md)" '重跑一次上面的安装命令')"
+# 菜单精简: 一级 7 项 + 二级子菜单。原来的 22 项平铺一屏, 找常用项要扫全屏。
+yesno "菜单精简为 7 个一级入口" "$(has "$CODE" '1) 节点信息与订阅')"
+yesno "菜单有二级子菜单" "$(has "$CODE" 'menu_service(){')"
+yesno "菜单二级含部署与清理" "$(has "$CODE" 'menu_deploy(){')"
+yesno "README 精简(<=300 行)" "$([ "$(wc -l < README.md)" -le 300 ] && echo yes || echo no)"
 yesno "节点名截断到 64 字符" "$(has "$CODE" '${n:0:64}')"
 yesno "user add 卡名字长度" "$(has "$CODE" '名字太长(最多 64 字符)')"
 yesno "base64 失败会中止" "$(has "$CODE" '订阅 base64 编码失败')"
@@ -361,7 +366,7 @@ yesno "诊断拒绝符号链接" "$(has "$CODE" '[ ! -L "$out" ]')"
 yesno "诊断失败原因不会被子 shell 吞掉" "$(has "$CODE" 'diag_out_path "${1:-}" || die "${DIAG_PATH_ERR}"')"
 yesno "订阅端口纳入防火墙放行" "$(has "$CODE" '${SUB_PORT}/tcp')"
 yesno "向导用 read -ra 避免 glob" "$(has "$CODE" 'read -ra toks <<< "$sel"')"
-yesno "菜单重新部署会查远端版本" "$(has "$CODE" 'f|F) CLEAN=1; export CLEAN; maybe_self_update install; cmd_install ;;')"
+yesno "菜单重新部署会查远端版本" "$(has "$CODE" 'CLEAN=1; export CLEAN; maybe_self_update install; cmd_install')"
 # 命令生成器的 P1: 旧写法直接把输入框内容拼进 root 命令, 必须被反断言钉死。
 DOCS=$(cat docs/index.html)
 yesno "docs 生成器有非法值收集" "$(has "$DOCS" 'var ISSUES = [];')"
@@ -2270,8 +2275,8 @@ yesno "向导清除配置有独立标题" "$(has "$CODE" '── 清除配置 ')
 yesno "向导无残留时明确提示" "$(has "$CODE" '当前没有本脚本的配置或残留需要清除')"
 yesno "向导清理后暂停等回车" "$(has "$CODE" 'read_tty "按回车返回向导..."')"
 yesno "有向导清除配置行为脚本" "$([ -f test/wizard_clean_behavior.sh ] && echo yes || echo no)"
-yesno "菜单有伪装目标站入口" "$(has "$CODE" 'x) 伪装目标站')"
-yesno "菜单入口接到 cmd_dest" "$(has "$CODE" 'x|X) cmd_dest')"
+yesno "菜单有伪装目标站入口" "$(has "$CODE" '1) 伪装目标站')"
+yesno "菜单入口接到 cmd_dest" "$(has "$CODE" '1) cmd_dest ;;')"
 
 # ---------------------------------------------------------------- 11. 行为验证脚本(mock, 不联网)
 # 每个脚本登记"至少应跑多少条断言"。阈值取实际条数附近: 以前统一写 5,
