@@ -8,14 +8,20 @@
 # 这个脚本只读原项目, 所有修改都在临时副本里进行, 交付脚本一根手指都不碰。
 # 每个变异在独立目录并行跑, 结果写文件后统一汇总。
 #
-# 注意: 6 个变异并行跑完整回归约需 20 分钟, 不放进每次 PR 的快闸门。
+# 注意: 13 个变异全跑一遍回归约需 20 分钟, 不放进每次 PR 的快闸门。
 # CI 里只在定时 / 手动触发 / 发版 tag 跑; PR 只跑常规回归。
 # 本脚本定位是定期专项体检, 验证回归套件没有退化成假绿。
+#
+# 并行度有上限: 每个变异都要跑一整套回归(CI 上约 1 分钟), 13 个同时上
+# 会把 2 核的 GitHub 托管 runner 打满, 实测 runner 会被直接关停(exit 143,
+# "runner has received a shutdown signal")。默认按 CPU 核数限流(上限 4),
+# 可用 MUTATION_JOBS 覆盖; CI 工作流显式设为 2。
 #
 # 用法:
 #   bash test/mutation.sh              # 跑全部变异
 #   bash test/mutation.sh <关键词>     # 只跑名字含该关键词的变异
 #   bash test/mutation.sh --list       # 列出所有变异
+#   MUTATION_JOBS=2 bash test/mutation.sh  # 指定并行度
 set -uo pipefail
 
 if [ -d /tmp ] && [ -w /tmp ]; then export TMPDIR=/tmp; fi
@@ -23,6 +29,18 @@ unset -f rm 2>/dev/null || true
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 FILTER="${1:-}"
+
+# 并行度: 默认 = CPU 核数, 封顶 4; MUTATION_JOBS 显式指定时优先。
+JOBS="${MUTATION_JOBS:-}"
+if [ -z "$JOBS" ]; then
+  JOBS=$(nproc 2>/dev/null || echo 2)
+  [ "$JOBS" -ge 1 ] 2>/dev/null || JOBS=2
+  [ "$JOBS" -le 4 ] || JOBS=4
+fi
+case "$JOBS" in
+  ''|*[!0-9]*) JOBS=2 ;;
+  *) [ "$JOBS" -ge 1 ] || JOBS=1 ;;
+esac
 
 # 变异清单用 python 字符串定义, 避免 bash 用 | 分隔时被原文里的管道符切断。
 # 每条: (名字, 原文, 注入后的文本)。原文必须逐字节匹配且只匹配一次 ——
@@ -170,10 +188,18 @@ echo "OK 未变异基线全绿"
 
 mapfile -t NAMES < <(printf '%s\n' "$MUTDEF" | grep -oP '\(\s*"\K[^"]+' || true)
 TOTAL=0
+BATCH=0
 for name in "${NAMES[@]}"; do
   case "$name" in *"$FILTER"*) ;; *) continue ;; esac
   TOTAL=$((TOTAL + 1))
   run_one "$name" &
+  BATCH=$((BATCH + 1))
+  # 每凑够 JOBS 个就等这一批跑完再开下一批: 比 wait -n 兼容性稳
+  # (bash 4.3 才有 wait -n), 也比 13 个一起上省内存。
+  if [ "$BATCH" -ge "$JOBS" ]; then
+    wait
+    BATCH=0
+  fi
 done
 wait
 

@@ -10,4 +10,4 @@
 - 在线命令生成器（`docs/index.html`）：端口范围、字符白名单、TCP/UDP 端口冲突即时校验。
 - 管理命令：`sub`、`rule`、`proto`、`user`、`egress`、`verify`、`dnstest`、`selftest`、`speed`、`diag`、`backup`、`restore`、`update`、`upgrade`、`dest`、`traffic`、`audit`、`optimize`、`clean` 等；交互菜单精简为 7 个一级入口（二级菜单展开），README 精简到 300 行以内。
 - 自更新带 `setup.sh.sha256` 清单校验与可选 GPG 验签；`restore` 带持久化回滚日志；健康检查覆盖 xray / hysteria2 / sing-box / proxy-sub / hy2-hop。
-- 回归：`test/run.sh` 全量 1515 PASS / 0 FAIL，`shellcheck -S warning` 全脚本 0 告警。
+- 回归：`test/run.sh` 全量 1517 PASS / 0 FAIL，`shellcheck -S warning` 全脚本 0 告警；变异测试按核数限流（CI 钉死 2 路），避免 13 路并行把 2 核 runner 打满后收到关停信号（exit 143）。
