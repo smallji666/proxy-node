@@ -2342,7 +2342,7 @@ if [ -f "$CIY" ]; then
   yesno "变异测试有未变异基线闸门" "$(has "$muts" 'baseline_ok')"
   yesno "变异测试按工具链选择 CI 严格模式" "$(has "$muts" 'command -v shellcheck')"
   yesno "CI 变异测试不在每次 PR 跑" "$(has "$(cat "$CIY")" "github.event_name == 'schedule'")"
-  # 13 个变异同时跑会把 2 核 runner 打满, runner 直接收到关停信号(exit 143)。
+  # 12 个变异同时跑会把 2 核 runner 打满, runner 直接收到关停信号(exit 143)。
   # 变异脚本必须限流, CI 工作流显式把并行度钉在 2。
   yesno "变异测试按核数限流" "$(has "$muts" 'MUTATION_JOBS')"
   yesno "CI 变异测试限制并行度" "$(has "$(cat "$CIY")" 'MUTATION_JOBS: "2"')"

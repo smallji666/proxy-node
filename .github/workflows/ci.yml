@@ -230,7 +230,7 @@ jobs:
         timeout-minutes: 45
         env:
           CI: "true"
-          # 13 个变异同时跑完整回归会把 2 核 runner 打满并被关停(exit 143),
+          # 12 个变异同时跑完整回归会把 2 核 runner 打满并被关停(exit 143),
           # 限到 2 路并行; 全部跑完约 7 分钟。
           MUTATION_JOBS: "2"
         run: |
