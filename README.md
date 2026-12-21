@@ -36,11 +36,15 @@ f=$(mktemp)&&curl -fsSL --connect-timeout 10 -m 120 https://raw.githubuserconten
 
 不用 `curl | bash`：那样没法先验语法，且脚本不落盘就建不了 `proxy` 管理命令。**云安全组放行 TCP 443 和 UDP 443**（脚本改不了云控制台）。
 
+装前可核对完整性：`sha256sum /root/setup-proxy.sh` 的输出应与仓库 `setup.sh.sha256` 一致；从可信渠道（如已审阅的 README 副本）对照当前哈希：
+
+脚本 SHA-256：`21f71172b1a2cb60f278c0c83643aa185c7993662b621159fd2f36bc1418008c`（与 `setup.sh.sha256` 一致，由 `scripts/sync-copies.sh` 自动更新）
+
 向导可多选（`1 3` / `1,2,5`），回车默认 `Reality+Hysteria2`；跳过向导：`PROTOCOLS=reality,hy2 bash /root/setup-proxy.sh install`。装完信息在 `/root/proxy-info.txt`。
 
 当前 **v1.0**。`proxy update` 不只比版本号，还比对脚本 SHA-256：清单可用时必须与仓库里的 `setup.sh.sha256` 一致才替换；官方 raw 拿不到时清单走两个镜像交叉核对。默认严格模式，官方和镜像都拿不到可信清单就拒绝更新（`PN_STRICT_UPDATE=0` 才退回“仅按下载物自证”，不建议）。自建源 / fork 可用 `scripts/sign-release.sh` 签名，用户配 `PN_UPDATE_PUBKEY=/path/to/pubkey.asc` 后启用 GPG 验签。
 
-> 2026-11-29 之前装的机器只会比版本号，会一直说“已是最新”却什么也不换，**必须重跑一次上面的安装命令**；`proxy update --force` 只给已拿到新版、想强制重写的人用。
+> 装过 2026-12-19 之前旧历史版本（v1.0–v1.4）的机器：旧代码只比版本号，或认为远端重置后的 v1.0 不比本地新（不降级），`proxy update` 会直接跳过，旧版也没有 `--force`，**必须重跑一次上面的安装命令**；`proxy update --force` 只给已拿到新版、想强制重写的人用。
 
 ---
 
@@ -262,7 +266,7 @@ bash scripts/sync-copies.sh        # 同步副本 + 重生成 setup.sh.sha256
 cd test && bash run.sh             # 静态 + 沙箱行为回归
 ```
 
-CI 校验两份脚本逐字节一致、哈希清单匹配、构建日期对齐，并跑 `shellcheck -S warning` 零告警；真机 E2E 只在带 `vps-smoke` label 的自托管 runner 上跑（需 root + 标记文件 + 环境变量三道闸门）。回归套件本身只做静态 + 沙箱验证，绝不真装服务。
+CI 校验两份脚本逐字节一致、哈希清单匹配、构建日期对齐，并跑 `shellcheck -S warning` 零告警；真机 E2E 只在带 `vps-smoke` label 的自托管 runner 上**手动触发**（runner 未常驻时不设定时；需 root + 标记文件 + 环境变量三道闸门）。回归套件本身只做静态 + 沙箱验证，绝不真装服务。
 
 ---
 

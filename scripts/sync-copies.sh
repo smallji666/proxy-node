@@ -42,6 +42,11 @@ done
 
 if [ "$check_only" = "1" ]; then
   (cd "$repo" && sha256sum -c setup.sh.sha256) || bad=1
+  want_sha=$(awk 'NR==1{print $1}' "$repo/setup.sh.sha256" 2>/dev/null || true)
+  if [ -z "$want_sha" ] || ! grep -qF "$want_sha" "$repo/README.md" 2>/dev/null; then
+    echo "README 内嵌的脚本哈希与 setup.sh.sha256 不一致 (请运行 scripts/sync-copies.sh)" >&2
+    bad=1
+  fi
   [ "$bad" -eq 0 ] || exit 1
   echo "三份副本与哈希清单均已对齐"
   exit 0
@@ -49,3 +54,24 @@ fi
 
 bash "$repo/scripts/gen-script-sha.sh" >/dev/null
 echo "哈希清单已更新: $repo/setup.sh.sha256"
+
+# README 内嵌的脚本哈希同步更新: 用户从可信渠道拿到的 README 可直接对照下载物,
+# 不用再打开第二个文件。CI 与 --check 都会校验这一行与 setup.sh.sha256 一致。
+readme="$repo/README.md"
+sha=$(awk 'NR==1{print $1}' "$repo/setup.sh.sha256")
+if [ -f "$readme" ] && grep -q '^脚本 SHA-256：' "$readme"; then
+  rtmp=$(mktemp "$repo/.readme.XXXXXXXX") || exit 1
+  if awk -v h="$sha" '
+      /^脚本 SHA-256：/ {
+        print "脚本 SHA-256：`" h "`（与 `setup.sh.sha256` 一致，由 `scripts/sync-copies.sh` 自动更新）"
+        next
+      }
+      { print }
+    ' "$readme" > "$rtmp" && mv -f "$rtmp" "$readme"; then
+    echo "README 脚本哈希已同步: ${sha:0:12}"
+  else
+    rm -f "$rtmp"
+    echo "README 脚本哈希更新失败" >&2
+    exit 1
+  fi
+fi

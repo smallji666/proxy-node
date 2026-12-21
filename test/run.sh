@@ -316,6 +316,14 @@ yesno "bash 低于 4 时明确报版本问题" "$(has "$CODE" '需要 bash 4 及
 yesno "update 支持 --force" "$(has "$CODE" '--force|-f|force) force=1')"
 yesno "--force 只跳过新旧判断, 保留语法闸门" "$(has "$CODE" '语法检查失败, 已丢弃(可能是网络劫持或文件不完整)')"
 yesno "README 说明老机器要先重跑安装命令" "$(has "$(cat README.md)" '重跑一次上面的安装命令')"
+# 12-19 版本号从 v1.4 重置回 v1.0: 旧历史版本的机器 `proxy update` 会因"不降级"
+# 跳过更新, 旧版又没有 --force。README 的提示必须覆盖这批机器, 不能只写 11-29。
+yesno "README 提示覆盖版本重置前的旧历史版本" "$(has "$(cat README.md)" '2026-12-19 之前旧历史版本（v1.0–v1.4）')"
+# 首次安装是 TOFU(curl raw + bash -n): 至少把当前脚本哈希内嵌进 README, 并保证
+# 格式行存在(与清单的一致性由 CI / sync-copies --check 守, 不在变异套件里比哈希,
+# 否则改 setup.sh 的每个变异都会因哈希不匹配被误判 KILLED)。
+yesno "README 内嵌脚本 SHA-256 对照行" "$(grep -qE '^脚本 SHA-256：`[0-9a-f]{64}`' README.md && echo yes || echo no)"
+yesno "sync-copies 同步 README 哈希" "$(has "$(cat scripts/sync-copies.sh)" 'README 脚本哈希已同步')"
 # 菜单精简: 一级 7 项 + 二级子菜单。原来的 22 项平铺一屏, 找常用项要扫全屏。
 yesno "菜单精简为 7 个一级入口" "$(has "$CODE" '1) 节点信息与订阅')"
 yesno "菜单有二级子菜单" "$(has "$CODE" 'menu_service(){')"
@@ -2346,6 +2354,16 @@ if [ -f "$CIY" ]; then
   # 变异脚本必须限流, CI 工作流显式把并行度钉在 2。
   yesno "变异测试按核数限流" "$(has "$muts" 'MUTATION_JOBS')"
   yesno "CI 变异测试限制并行度" "$(has "$(cat "$CIY")" 'MUTATION_JOBS: "2"')"
+  # 自托管 runner 未常驻时, e2e.yml 的定时任务只会排队 24h 后被 cancelled。
+  # 定时触发必须关掉(留 workflow_dispatch 手动跑), 等 runner 常驻再加回来。
+  E2EY=".github/workflows/e2e.yml"
+  if [ -f "$E2EY" ]; then
+    yesno "E2E 不设定时触发(runner 未常驻)" "$([ "$(grep -cE '^[[:space:]]*schedule:' "$E2EY")" = 0 ] && echo yes || echo no)"
+    yesno "E2E 保留手动触发" "$(has "$(cat "$E2EY")" 'workflow_dispatch:')"
+    yesno "README 说明 E2E 为手动触发" "$(has "$(cat README.md)" '手动触发**（runner 未常驻时不设定时')"
+  else
+    fail "缺少 E2E 工作流文件 $E2EY"
+  fi
 else
   fail "缺少 CI 工作流文件 $CIY"
 fi

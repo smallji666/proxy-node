@@ -3,9 +3,10 @@ name: E2E (self-hosted)
 # 真机冒烟不在 GitHub 托管 runner 上跑: 它会真的装 systemd 服务、改防火墙,
 # 只能在专门的、可随时重装的机器上做。runner 需带 label: vps-smoke,
 # 且机器上预先写好 /etc/proxy-node-e2e-allowed (内容 proxy-node-e2e-ok)。
+# 不设定时触发: 自托管 runner 没常驻时, 定时任务会排队 24 小时后被 GitHub
+# 取消(cancelled) —— 真机验证一次都没跑成, 每周却多一条"看起来在跑"的记录。
+# 等带 vps-smoke label 的 runner 常驻后再把 schedule 加回来(原为每周日 04:23 UTC)。
 on:
-  schedule:
-    - cron: "23 4 * * 0"
   workflow_dispatch:
 
 permissions:

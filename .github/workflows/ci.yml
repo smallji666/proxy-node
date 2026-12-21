@@ -82,6 +82,10 @@ jobs:
           set -euo pipefail
           # setup.sh 是唯一来源; 清单与副本都是生成物, 不允许手改后忘记同步。
           sha256sum -c setup.sh.sha256
+          # README 内嵌的脚本哈希(给用户首次安装前对照)必须与清单一致, 防止
+          # 改了 setup.sh、跑了 sync-copies 却忘了同步文档。
+          grep -qF "$(awk 'NR==1{print $1}' setup.sh.sha256)" README.md || {
+            echo "README 内嵌的脚本 SHA-256 与 setup.sh.sha256 不一致, 请运行 scripts/sync-copies.sh"; exit 1; }
           cmp -s setup.sh setup-proxy.sh || {
             echo "setup.sh 与 setup-proxy.sh 不一致, 请运行 scripts/sync-copies.sh"; exit 1; }
           # 构建日期必须跟上最近一次改过 setup.sh 的提交, 防止"代码更新了、
@@ -222,7 +226,7 @@ jobs:
 
       # 变异测试: 往 setup.sh 注入已知 bug, 回归套件必须报红。
       # 光有 run.sh 全绿说明不了什么 —— 断言可能本来就是永远为真的。
-      # 13 个变异约 20 分钟, 只在定时体检 / 手动触发 / 发版 tag 跑;
+      # 12 个变异约 20 分钟, 只在定时体检 / 手动触发 / 发版 tag 跑;
       # PR 保留秒级常规回归, 避免把提交反馈拖到 20 分钟。
       - name: 变异测试 (注入 bug 必须被抓到)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
