@@ -93,6 +93,7 @@ backup_restore_behavior.sh:22
 upgrade_features_behavior.sh:59
 state_schema_behavior.sh:23
 restore_pending_behavior.sh:14
+hy2_hop_behavior.sh:22
 "
 
 # 跑一个行为脚本并把计数并入全局。用法: run_behavior_suite "名字:下限"
@@ -183,8 +184,9 @@ if [ -f setup-proxy.sh ]; then
 else
   fail "仓库内缺少 setup-proxy.sh(副本一致性闸门不可跳过)"
 fi
-# 工作区外层那份(不入库)若存在, 顺带一起查, 防止本地开发忘了同步。
-if [ -f ../setup-proxy.sh ]; then
+# 工作区外层那份(不入库)若是本项目脚本则顺带查, 防止本地开发忘了同步;
+# 但别人把仓库 clone 到家目录时, ~/setup-proxy.sh 可能是完全无关的文件, 不能误判。
+if [ -f ../setup-proxy.sh ] && grep -q 'Proxy Node Installer' ../setup-proxy.sh 2>/dev/null; then
   bash -n ../setup-proxy.sh 2>/dev/null && pass "bash -n ../setup-proxy.sh" || fail "bash -n ../setup-proxy.sh"
   c=$(md5sum ../setup-proxy.sh | awk '{print $1}')
   t "setup.sh 与工作区外层副本逐字节一致" "$a" "$c"
@@ -382,7 +384,18 @@ yesno "docs 生成器有端口冲突检测" "$(has "$DOCS" 'var CONFLICTS = [];'
 yesno "docs 冲突检测分 TCP/UDP" "$(has "$DOCS" 'var tcpUse = {}, udpUse = {};')"
 yesno "docs q() 无条件单引号包裹" "$(has "$DOCS" 'String(v == null ? "" : v).replace')"
 yesno "docs 端口值过白名单" "$(has "$DOCS" 'var v = safePort(val(f.port), f.name + " 端口");')"
-yesno "docs 跳跃区间过白名单" "$(has "$DOCS" 'var hop = safeText(val("hop"), RE_HOP,')"
+yesno "docs 跳跃区间过白名单与上下界校验" "$(has "$DOCS" 'var hop = safeHop(val("hop"))')"
+yesno "docs 跳跃区间检查与其他 UDP 端口重叠" "$(has "$DOCS" 'CONFLICTS.push("端口跳跃 UDP "')"
+yesno "服务端跳跃区间归一化与 UDP 重叠双闸门" \
+  "$(if grep -qF 'hop_overlaps_udp(){' "$SRC" && grep -qF 'normalize_hy2_hop' "$SRC"; then echo yes; else echo no; fi)"
+yesno "自更新体积下限 350KB 覆盖自动与手动更新" \
+  "$([ "$(grep -c '\[ "\$sz" -lt 350000 \]' "$SRC")" -ge 2 ] && echo yes || echo no)"
+yesno "sync-copies 外层副本仅在本已存在或显式指定时同步" \
+  "$(has "$(cat scripts/sync-copies.sh)" 'PN_SYNC_OUTER')"
+yesno ".gitignore 不用 *config.json 宽泛后缀误伤示例文件" \
+  "$([ "$(grep -cxF '*config.json' .gitignore 2>/dev/null || true)" = "0" ] && [ "$(grep -cxF '*config.yaml' .gitignore 2>/dev/null || true)" = "0" ] && echo yes || echo no)"
+yesno "README 指向真正在线的 GitHub Pages 命令生成器" \
+  "$(has "$(cat README.md)" 'https://smallji666.github.io/proxy-node/')"
 yesno "docs 常量也经 q()" "$(has "$DOCS" 'env.push("SUB_HTTP=" + q("1"));')"
 yesno "docs 不再直接拼 HY2_HOP" "$(no "$DOCS" '"HY2_HOP=" + val("hop")')"
 yesno "docs 不再直接拼 SUB_PORT" "$(no "$DOCS" '"SUB_PORT=" + val("subPort")')"
@@ -1269,8 +1282,8 @@ yesno "订阅服务支持 IPv6 监听" \
   "$([ "$(grep -cF 'address_family = socket.AF_INET6' "$SRC")" -ge 1 ] && echo yes || echo no)"
 yesno "README egress 范围含 ss2022" \
   "$([ "$(grep -cF 'reality / ss2022 / anytls / tuic' README.md)" -ge 1 ] && echo yes || echo no)"
-yesno "CHANGELOG 有 v1.0 条目且不重复" \
-  "$([ "$(grep -c '^## v1.0' CHANGELOG.md)" -eq 1 ] && echo yes || echo no)"
+yesno "CHANGELOG 有当前版本 v${VER} 条目且不重复" \
+  "$([ "$(grep -cxF "## v${VER}" CHANGELOG.md)" -eq 1 ] && echo yes || echo no)"
 
 # ---- 修订 39: sing-box 版本策略(追最新 + 官方 digest 校验 + 换内核前 check) ----
 yesno "sing-box 默认追最新" "$(has "$CODE" 'SB_VERSION="${SB_VERSION:-latest}"')"
@@ -1806,7 +1819,7 @@ const html = fs.readFileSync("docs/index.html", "utf8");
 const m = html.match(/<script>([\s\S]*?)<\/script>/);
 if (!m) { console.log("FAIL 抽不到 <script> (测试桩坏了)"); process.exit(1); }
 const code = m[1].replace(/\}\)\(\);\s*$/,
-  "globalThis.__PN__={q:q,build:build,render:render,state:state,conflicts:function(){return CONFLICTS;}};})();");
+  "globalThis.__PN__={q:q,build:build,render:render,state:state,conflicts:function(){return CONFLICTS;},issues:function(){return ISSUES;}};})();");
 if (code === m[1]) { console.log("FAIL 找不到 IIFE 结尾 (测试桩坏了)"); process.exit(1); }
 
 const store = {};
@@ -1926,6 +1939,34 @@ reset(); elt("pSs2022").checked = true; elt("ss2022Port").value = "8444"; elt("a
 P.build(); P.render();
 ck("错开端口后不再报冲突", P.conflicts().length === 0 && store.sum.innerHTML.indexOf("端口冲突") < 0,
    "sum="+store.sum.innerHTML);
+
+// 前导零不能绕过端口冲突检测(服务端 10#$v 会归一化后判冲突)
+reset(); elt("pSs2022").checked = true; elt("pAnytls").checked = true;
+elt("ss2022Port").value = "08444"; elt("anytlsPort").value = "8444";
+P.build(); P.render();
+ck("前导零 08444 与 8444 仍检出 TCP 冲突", P.conflicts().length > 0, "sum="+store.sum.innerHTML);
+
+// HY2_HOP 严格区间校验: 起点>终点 / 超范围 / 起终点相等都必须标 ISSUES 且丢弃参数
+["30000-20000", "20000-70000", "20000-20000", "0-30000"].forEach(function(h){
+  reset(); elt("hop").value = h;
+  var c = P.build(); P.render();
+  ck("非法跳跃区间 " + h + " 被标记且不写进命令",
+     P.issues().length > 0 && c.indexOf("HY2_HOP=") < 0 && store.sum.innerHTML.indexOf("参数不合法") >= 0,
+     "sum="+store.sum.innerHTML);
+});
+// 合法前导零跳跃区间归一化, 且不覆盖其他 UDP 端口时无冲突
+reset(); elt("hop").value = "020000-030000";
+var hopNormCmd = P.build();
+ck("合法跳跃区间去前导零并保留", hopNormCmd.indexOf("HY2_HOP='20000-30000'") >= 0 && P.issues().length === 0);
+// 跳跃区间覆盖 TUIC UDP 端口: 判冲突并拦截复制
+reset(); elt("pTuic").checked = true; elt("tuicPort").value = "8500"; elt("hop").value = "8000-9000";
+P.build(); P.render();
+ck("跳跃区间覆盖 TUIC 端口被检出冲突", P.conflicts().length > 0 && store.sum.innerHTML.indexOf("端口冲突") >= 0,
+   "sum="+store.sum.innerHTML);
+// 区间包含 HY2_PORT 自身不算覆盖(REDIRECT 目标端口不变)
+reset(); elt("hop").value = "400-500";
+P.build();
+ck("跳跃区间只含 HY2 自身不与其他 UDP 冲突", P.conflicts().length === 0 && P.issues().length === 0);
 process.exit(bad ? 1 : 0);
 JSTEST
   timeout 30 "$NODE" "$(winpath "$TD/docs_test.js")" > "$TD/docs.out" 2>&1
@@ -2342,10 +2383,21 @@ if [ -f "$CIY" ]; then
     "$(has "$(cat "$CIY")" 'shellcheck -S warning setup.sh setup-proxy.sh test/*.sh test/lib/*.sh scripts/*.sh')"
   yesno "CI 装了 shellcheck 并钉死版本" "$(has "$(cat "$CIY")" 'shellcheck-${SC_VER}.linux.x86_64.tar.xz')"
   yesno "CI 断言 shellcheck 版本没漂移" "$(has "$(cat "$CIY")" 'shellcheck 版本漂移')"
+  yesno "CI 下载 shellcheck 校验 SHA-256" \
+    "$(if grep -qF 'SC_SHA256: "8c3be12b' "$CIY" && grep -qF 'sha256sum -c -' "$CIY"; then echo yes; else echo no; fi)"
+  yesno "CI verify job 有整体超时上限" "$(has "$(cat "$CIY")" 'timeout-minutes: 30')"
+  yesno "CI actions/checkout 按 commit SHA 钉死(非浮动 tag)" \
+    "$(grep -qE 'uses: actions/checkout@[0-9a-f]{40} #' "$CIY" && echo yes || echo no)"
+  yesno "CI 含 tag 自动 Release job(依赖 verify 全绿)" \
+    "$(if grep -qF 'needs: verify' "$CIY" && grep -qF 'gh release create' "$CIY" && grep -qF 'setup.sh.sha256' "$CIY"; then echo yes; else echo no; fi)"
+  yesno "CI 配置了 Dependabot 跟进 GitHub Actions SHA" \
+    "$([ -f .github/dependabot.yml ] && grep -q 'package-ecosystem: "github-actions"' .github/dependabot.yml && echo yes || echo no)"
+  yesno "命令生成器 Pages 目录带 .nojekyll" "$([ -f docs/.nojekyll ] && echo yes || echo no)"
   # 变异闸门防假绿: 临时项目必须带 .github/, 注入后两份脚本都要同步,
   # 且未变异基线必须先全绿; 否则任何变异都会因基础设施 FAIL 被误判 KILLED。
   muts=$(cat test/mutation.sh 2>/dev/null)
-  yesno "变异测试复制 CI 工作流" "$(has "$muts" '$ROOT/.github/workflows/ci.yml')"
+  yesno "变异测试复制 .github 与 .gitignore" \
+    "$(if grep -qF 'cp -r "$ROOT/.github/."' test/mutation.sh && grep -qF 'cp "$ROOT/.gitignore"' test/mutation.sh; then echo yes; else echo no; fi)"
   yesno "变异后同步外层脚本副本" "$(has "$muts" 'cp -f "$work/proj/setup.sh" "$work/setup-proxy.sh"')"
   yesno "变异测试有未变异基线闸门" "$(has "$muts" 'baseline_ok')"
   yesno "变异测试按工具链选择 CI 严格模式" "$(has "$muts" 'command -v shellcheck')"
@@ -2360,10 +2412,21 @@ if [ -f "$CIY" ]; then
   if [ -f "$E2EY" ]; then
     yesno "E2E 不设定时触发(runner 未常驻)" "$([ "$(grep -cE '^[[:space:]]*schedule:' "$E2EY")" = 0 ] && echo yes || echo no)"
     yesno "E2E 保留手动触发" "$(has "$(cat "$E2EY")" 'workflow_dispatch:')"
+    yesno "E2E 的 actions/checkout 也按 SHA 钉死" \
+      "$(grep -qE 'uses: actions/checkout@[0-9a-f]{40} #' "$E2EY" && echo yes || echo no)"
     yesno "README 说明 E2E 为手动触发" "$(has "$(cat README.md)" '手动触发**（runner 未常驻时不设定时')"
-  else
-    fail "缺少 E2E 工作流文件 $E2EY"
-  fi
+else
+  fail "缺少 E2E 工作流文件 $E2EY"
+fi
+if [ -f test/e2e-smoke.sh ]; then
+  yesno "E2E 冒烟含五协议真实 selftest 零跳过断言" "$(grep -qF '全部通过: 5 个协议' test/e2e-smoke.sh && echo yes || echo no)"
+  yesno "E2E 冒烟含 HY2_HOP 落地与重叠拦截" \
+    "$(if grep -qF 'hy2-hop.service' test/e2e-smoke.sh && grep -qF '8000-9000' test/e2e-smoke.sh; then echo yes; else echo no; fi)"
+  yesno "E2E 冒烟含 SUB_HTTP 200/404 检查" \
+    "$(if grep -qF 'SUB_HTTP=1 PN_NO_SELFUPDATE=1' test/e2e-smoke.sh && grep -qF 'wrongtoken' test/e2e-smoke.sh; then echo yes; else echo no; fi)"
+else
+  fail "缺少 test/e2e-smoke.sh"
+fi
 else
   fail "缺少 CI 工作流文件 $CIY"
 fi

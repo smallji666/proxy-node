@@ -106,11 +106,16 @@ copy_project(){
      "$ROOT/cn-direct.txt" "$work/proj/" 2>/dev/null
   cp -r "$ROOT/test/." "$work/proj/test/" 2>/dev/null
   cp -r "$ROOT/docs" "$work/proj/" 2>/dev/null
-  cp "$ROOT/.github/workflows/ci.yml" "$work/proj/.github/workflows/ci.yml" 2>/dev/null
+  # 整个 .github 都复制(workflows + dependabot.yml), 并让 test/run.sh 若检查
+  # .gitignore 也有文件可读 —— 缺文件导致的 FAIL 会把变异测试变成假 KILL。
+  cp -r "$ROOT/.github/." "$work/proj/.github/" 2>/dev/null
+  cp "$ROOT/.gitignore" "$work/proj/" 2>/dev/null || true
   # 发布元数据(scripts / sha256 清单)也要带上: CI 工作流新增了哈希清单与副本
   # 一致性步骤, 变异副本缺这些文件会因基础设施 FAIL 被误判成 KILLED。
   cp -r "$ROOT/scripts" "$work/proj/" 2>/dev/null
   cp "$ROOT/setup.sh.sha256" "$work/proj/" 2>/dev/null
+  # run.sh 还要求 E2E 工作流文件存在(e2e.yml 检查为存在才查, 一并带上更完整)。
+  cp "$ROOT/.github/workflows/e2e.yml" "$work/proj/.github/workflows/e2e.yml" 2>/dev/null
   # 两份脚本副本先按未变异版本放置; 注入后 run_one 会同步成同一份变异版本。
   cp "$ROOT/setup.sh" "$work/proj/setup-proxy.sh" 2>/dev/null
   cp "$ROOT/setup.sh" "$work/setup-proxy.sh" 2>/dev/null

@@ -10,7 +10,7 @@
 - 二进制 SHA-256 校验、证书指纹固定、systemd 沙箱、订阅 token 常量时间比较
 - 本地生成、不向第三方上报、输入先清洗再落盘
 
-不想读文档？[打开命令生成器](docs/index.html)：点选协议和参数，直接吐出一条能粘到 SSH 的命令（含端口范围、字符白名单与 TCP/UDP 端口冲突的即时校验）。
+不想读文档？[打开在线命令生成器](https://smallji666.github.io/proxy-node/)（GitHub Pages 网页，参数只在浏览器本地拼接；[源码](docs/index.html)）：点选协议和参数，直接吐出一条能粘到 SSH 的命令（含端口范围、字符白名单、端口跳跃上下界与 TCP/UDP 端口及跳跃区间重叠的即时校验）。
 
 装完敲 `proxy` 就是这个界面（按 `menu()` 里的真实文案绘制，不是真机截图）：
 
@@ -36,13 +36,17 @@ f=$(mktemp)&&curl -fsSL --connect-timeout 10 -m 120 https://raw.githubuserconten
 
 不用 `curl | bash`：那样没法先验语法，且脚本不落盘就建不了 `proxy` 管理命令。**云安全组放行 TCP 443 和 UDP 443**（脚本改不了云控制台）。
 
-装前可核对完整性：`sha256sum /root/setup-proxy.sh` 的输出应与仓库 `setup.sh.sha256` 一致；从可信渠道（如已审阅的 README 副本）对照当前哈希：
+上面的一键命令从可变的 `raw/main` 下载，属首次安装 TOFU：README 内嵌哈希与脚本同通道，只能发现下载损坏或镜像缓存滞后，**防不了仓库本身被替换**。想走独立下载路径 + 清单校验 + 不可变版本，用 GitHub Release 附件（CI 在每个不可变 tag 全绿后自动发布 `setup.sh` 和 `setup.sh.sha256`）：
 
-脚本 SHA-256：`21f71172b1a2cb60f278c0c83643aa185c7993662b621159fd2f36bc1418008c`（与 `setup.sh.sha256` 一致，由 `scripts/sync-copies.sh` 自动更新）
+d=$(mktemp -d)&&cd "$d"&&curl -fsSLO https://github.com/smallji666/proxy-node/releases/latest/download/setup.sh&&curl -fsSLO https://github.com/smallji666/proxy-node/releases/latest/download/setup.sh.sha256&&sha256sum -c setup.sh.sha256&&install -m755 setup.sh /root/setup-proxy.sh&&cd /root&&rm -rf "$d"&&bash /root/setup-proxy.sh
+
+也可按不可变 tag 固定版本下载：`https://raw.githubusercontent.com/smallji666/proxy-node/v1.0.1/setup.sh`。Release 正文同样写有脚本 SHA-256；要防维护者账号本身被替换，再配 `PN_UPDATE_PUBKEY` 启用 GPG 验签。仓库内脚本当前哈希如下：
+
+脚本 SHA-256：`16df1cb6eaa0a8cbdc447b41ca1bd3f712f84bee8ee58b11f43ae225db19caeb`（与 `setup.sh.sha256` 一致，由 `scripts/sync-copies.sh` 自动更新）
 
 向导可多选（`1 3` / `1,2,5`），回车默认 `Reality+Hysteria2`；跳过向导：`PROTOCOLS=reality,hy2 bash /root/setup-proxy.sh install`。装完信息在 `/root/proxy-info.txt`。
 
-当前 **v1.0**。`proxy update` 不只比版本号，还比对脚本 SHA-256：清单可用时必须与仓库里的 `setup.sh.sha256` 一致才替换；官方 raw 拿不到时清单走两个镜像交叉核对。默认严格模式，官方和镜像都拿不到可信清单就拒绝更新（`PN_STRICT_UPDATE=0` 才退回“仅按下载物自证”，不建议）。自建源 / fork 可用 `scripts/sign-release.sh` 签名，用户配 `PN_UPDATE_PUBKEY=/path/to/pubkey.asc` 后启用 GPG 验签。
+当前 **v1.0.1**。`proxy update` 不只比版本号，还比对脚本 SHA-256：清单可用时必须与仓库里的 `setup.sh.sha256` 一致才替换；官方 raw 拿不到时清单走两个镜像交叉核对。默认严格模式，官方和镜像都拿不到可信清单就拒绝更新（`PN_STRICT_UPDATE=0` 才退回“仅按下载物自证”，不建议）。自建源 / fork 可用 `scripts/sign-release.sh` 签名，用户配 `PN_UPDATE_PUBKEY=/path/to/pubkey.asc` 后启用 GPG 验签。
 
 > 装过 2026-12-19 之前旧历史版本（v1.0–v1.4）的机器：旧代码只比版本号，或认为远端重置后的 v1.0 不比本地新（不降级），`proxy update` 会直接跳过，旧版也没有 `--force`，**必须重跑一次上面的安装命令**；`proxy update --force` 只给已拿到新版、想强制重写的人用。
 
@@ -95,7 +99,7 @@ proxy dest [list|set 域名|set random]  # 伪装站
 | `SS2022_PORT` / `ANYTLS_PORT` / `TUIC_PORT` | `8445`/`8444`/`8443` | 扩展端口 |
 | `REALITY_DEST` | 自动 | 伪装站；`random` 强制重选 |
 | `REALITY_FP` | `chrome` | 客户端 uTLS 指纹，连不上试 `firefox`/`safari`/`ios` |
-| `ENABLE_OBFS` / `HY2_HOP` | `0` / 空 | HY2 混淆 / 端口跳跃如 `20000-30000` |
+| `ENABLE_OBFS` / `HY2_HOP` | `0` / 空 | HY2 混淆 / 端口跳跃如 `20000-30000`（需 1-65535 且起点<终点；若覆盖 SS2022/TUIC 的 UDP 端口会拒绝安装，防 REDIRECT 劫持） |
 | `ENABLE_IPV6` | `0` | 设为 `1` 时三端订阅放行 IPv6（仍 v4 优先）；默认关闭防 AAAA 绕过 |
 | `HY2_BW_UP` / `HY2_BW_DOWN` | 空 | Brutal 带宽 Mbps，空=默认 BBR |
 | `DEFAULT_NODE` | `reality` | 订阅默认节点 `reality`(稳)/`hy2`(快) |
@@ -208,7 +212,7 @@ proxy traffic                 # 各协议下行/上行/连接数，只读
 
 **小火箭**：导入 `base64.txt`（节点）→ `shadowrocket.conf`（长按「使用配置」）→ 首页「全局路由」选「配置」→ 选节点。DNS 已配好：`FINAL,PROXY,force-remote-dns` 让境外域名服务端解析，`dns-server` / `direct-dns-server` 用国内 DoH 让直连域名拿到国内 CDN（开 VPN 也能刷抖音），`stun-response-ip` 填真实出口 IP 避免 WebRTC 误报泄露。抖音 App 实际调用的 API/HTTPDNS/视频 CDN（`amemv.com`、`iesdouyin.com`、`bytedns.com`、`douyinvod.com`、`bytecdn.com` 等）已列入直连白名单；旧版只列 `douyin.com` / `snssdk.com` 时这些请求会经境外 VPS，表现为「开 VPN 刷不了抖音」，请重新导入最新版 `shadowrocket.conf`。
 
-**Clash**：用 **mihomo ≥ 1.19.10**，或用 **FlClash ≥ 0.9.6**（内核已换成 Concord，实测 `concord -t` 校验本脚本生成的 `clash.yaml` 零告警）；老 Clash 不支持 fake-ip，会静默回退系统 DNS。导入 `clash.yaml` 即用。
+**Clash**：用 **mihomo ≥ 1.19.10**，或用 **FlClash ≥ 0.9.6**（内核已换成 Concord，实测 `concord -t` 校验本脚本生成的 `clash.yaml` 零告警）；老 Clash / Clash Premium 虽支持 fake-ip，但不支持 VLESS + REALITY（更不支持 X25519MLKEM768），导入后节点握手失败。导入 `clash.yaml` 即用。
 
 **所有客户端**：关掉浏览器/App 自带 DoH（Chrome/Edge 隐私设置、Firefox 网络设置、Safari 系统 DNS），否则绕过 fake-ip 把域名解析成国内 CDN IP。
 
@@ -258,15 +262,23 @@ proxy egress off                               # 关闭
 
 ## 开发与验证
 
-`setup.sh` 是唯一脚本来源；`setup-proxy.sh`（仓库内和工作区外层）都是生成物。改动脚本后必须：
+`setup.sh` 是唯一脚本来源；仓库内的 `setup-proxy.sh` 是 `scripts/sync-copies.sh` 生成的同字节副本（仓库外一级的本地副本仅在你已存在它或设 `PN_SYNC_OUTER=1` 时顺带同步/检查）。改动脚本后必须：
 
 ```bash
-bash scripts/stamp-build-date.sh   # 构建日期对齐最近一次提交
-bash scripts/sync-copies.sh        # 同步副本 + 重生成 setup.sh.sha256
-cd test && bash run.sh             # 静态 + 沙箱行为回归
+bash scripts/stamp-build-date.sh   # 构建日期对齐最近一次提交(提交前也可直接设当天)
+bash scripts/sync-copies.sh        # 同步仓库副本 + 重生成 setup.sh.sha256 + 更新 README 哈希
+bash test/run.sh                   # 静态 + 沙箱行为回归
 ```
 
-CI 校验两份脚本逐字节一致、哈希清单匹配、构建日期对齐，并跑 `shellcheck -S warning` 零告警；真机 E2E 只在带 `vps-smoke` label 的自托管 runner 上**手动触发**（runner 未常驻时不设定时；需 root + 标记文件 + 环境变量三道闸门）。回归套件本身只做静态 + 沙箱验证，绝不真装服务。
+CI 校验两份脚本逐字节一致、哈希清单匹配、构建日期对齐、shellcheck `-S warning` 零告警，并校验 shellcheck 压缩包固定 SHA-256（`actions/checkout` 按 commit SHA 钉死，由 Dependabot 每周跟进）。**版本规则：每次改 `setup.sh` 发布都把 `SCRIPT_VERSION` 递增（如 `1.0.1`）并同步 README 当前版本与 docs badge，打对应不可变 tag `vX.Y.Z`（tag 名必须与版本号一致，CI 强制核对），不再覆盖旧 tag。** tag push 后 CI 跑完全量检查（含变异测试）会自动创建/更新 GitHub Release（钉在 tag 提交，附 `setup.sh` 和 `setup.sh.sha256`）。
+
+真机 E2E 只在带 `vps-smoke` label 的自托管 runner 上**手动触发**（runner 未常驻时不设定时；需 root + 标记文件 + 环境变量三道闸门）；也可直接在任何**一次性 VPS** 上跑（不依赖 GitHub runner）：
+
+```bash
+printf 'proxy-node-e2e-ok\n' > /etc/proxy-node-e2e-allowed && PN_E2E_CONFIRM=1 bash test/e2e-smoke.sh
+```
+
+E2E 会真装五协议并验证：服务自启、五协议真实客户端回环握手与转发（`selftest` 5/5 通且 0 跳过）、`verify`/`dnstest`、端口跳跃规则落地与重叠区间拦截、`SUB_HTTP` 白名单 200 与越权 404、`proto` 增删、备份；默认收尾 `clean --all`（设 `PN_E2E_KEEP=1` 保留现场）。普通回归套件只做静态 + 沙箱验证，不真装服务。
 
 ---
 

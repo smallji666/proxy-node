@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # actions/checkout 已按 commit SHA 钉死(防 tag 被移动投毒), 由 Dependabot
+  # 每周检查官方新版并自动提 PR 更新 SHA 与注释里的版本号。
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

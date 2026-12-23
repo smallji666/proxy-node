@@ -1,5 +1,17 @@
 # 变更记录
 
+## v1.0.1
+
+首个严格递增的补丁版本：从 v1.0.1 起不再覆盖旧 tag/Release，tag push 全绿后由 CI 自动发布 Release 并上传 `setup.sh` 与 `setup.sh.sha256`。
+
+- 端口跳跃加固：`HY2_HOP` 统一去前导零归一化（新增 `normalize_hy2_hop`），修复 `020000-20000` 数值相等却按字符串比较放行的问题；`validate_ports` 与 `setup_hy2_hop` 双重拦截跳跃区间覆盖 `SS2022_PORT`/`TUIC_PORT` 等 UDP 业务端口（防止 iptables REDIRECT 劫持其他协议流量）；`valid_port` 限制 5 位防算术溢出。
+- 在线命令生成器：开启 GitHub Pages（`main /docs`，含 `.nojekyll`），README 改为链接 `https://smallji666.github.io/proxy-node/`；生成器新增 `safeHop`（上下界、起止大小、去前导零）与跳跃区间覆盖 UDP 冲突检测，端口冲突比较修复前导零漏报（`0443` vs `443`），版本 badge 对齐 v1.0.1。
+- 仓库与开发体验解耦：`sync-copies.sh` 默认只维护仓库内 `setup-proxy.sh`，外层副本仅在已存在或 `PN_SYNC_OUTER=1` 时处理；`test/run.sh` 外层比对只认本项目脚本；`.gitignore` 去掉 `*config.json`/`*config.yaml` 宽泛匹配；修正 README「老 Clash 不支持 fake-ip」为真实原因（不支持 VLESS REALITY / X25519MLKEM768）。
+- 自更新加固：体积下限从 100KB 提到 350KB（`maybe_self_update` 与 `cmd_update` 双覆盖，适配当前约 600KB 脚本体量），清理「200KB / v1.1 起」等过时注释。
+- CI 与供应链加固：shellcheck 压缩包强制核对固定 SHA-256；`actions/checkout` 按 commit SHA 钉死并设 `persist-credentials: false`，新增 Dependabot 周更配置；`verify` job 加 `timeout-minutes: 30`；CI 新增 `release` job（`needs: verify`，tag 全绿后建 Release、附产物与哈希说明）。
+- 首次安装渠道补强：README 明确 TOFU 边界，新增从 `releases/latest/download/` 下载 `setup.sh` + `setup.sh.sha256` 执行 `sha256sum -c` 后再安装的方式及按不可变 tag 固定下载地址。
+- E2E 增强与测试扩充：`e2e-smoke.sh` 新增五协议真实客户端 `selftest`（5/5 通且 0 跳过）、`HY2_HOP` 落地与重叠拦截、`SUB_HTTP` 200/404 实测，支持直接在一次性 VPS 手动执行；新增 `test/hy2_hop_behavior.sh` 22 条行为断言，生成器新增 8 条 JS 行为断言及多项 CI/README 静态闸门（本地全量 1569 PASS / 0 FAIL，shellcheck 0 告警）。
+
 ## v1.0
 
 首个公开版本（2026-12-19）。

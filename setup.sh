@@ -56,13 +56,13 @@ APP_NAME="proxy"
 # 只告警, 不让整台机器的管理入口一起失效; 写入类命令保持原来的强阻断。
 PN_QUERY_MODE=0
 # 版本号必须和 tag 对得上 —— proxy update 靠它判断"本地是不是旧的"。
-# 版本号: 对外唯一版本标识, 严格递增, 只增不减(1.0 -> 1.1 -> 1.2 ...)。
-# v1.0 是重写后的单一发布基线; 从 v1.1 起每次发布递增版本并新建不可变 tag,
-# 不再覆盖旧 tag/Release。变更记录见 CHANGELOG.md。
+# 版本号: 对外唯一版本标识, 严格递增, 只增不减(1.0 -> 1.0.1 -> 1.1 ...)。
+# v1.0 是重写后的单一发布基线; 每次代码修复/功能发布都递增版本并新建不可变 tag,
+# 不再覆盖旧 tag/Release(v1.0.1 起落地自动 Release)。变更记录见 CHANGELOG.md。
 # BUILD_DATE 由 scripts/stamp-build-date.sh 在发版前自动写入, CI 会与最近一次
 # 修改 setup.sh 的提交日期比对, 防止改了代码却忘了更新构建日期。
-SCRIPT_VERSION="1.0"
-BUILD_DATE="2026-12-19"
+SCRIPT_VERSION="1.0.1"
+BUILD_DATE="2026-12-24"
 STATE_DIR="/etc/proxy-node"
 STATE_FILE="${STATE_DIR}/state.env"
 USERS_FILE="${STATE_DIR}/users.txt"
@@ -1230,37 +1230,9 @@ apply_env_overrides(){
   done
   # HY2_HOP 会同时进 state.env、分享链接(&mport)、clash.yaml、singbox.json
   # 和 hy2-hop.service。只在 setup_hy2_hop 里判格式太晚: 非法值早就被拼进
-  # 链接与订阅里了。这里统一清掉, 让所有下游看到的值都是干净的。
-  if [ -n "${HY2_HOP:-}" ]; then
-    local _hs _he _hop_bad=0
-    # 必须恰好一个 '-': 原来直接用 %%-* / ##*- 截取, 遇到 20000-30000-40000
-    # 这种多段值会取首尾两段, 中间的被静默忽略, 一个畸形值就被当成合法区间
-    # 拼进链接和 service。这里先把"多段"和"无区间"挡掉, 再做数字校验。
-    case "$HY2_HOP" in
-      *-*-*) _hop_bad=1 ;;
-      *-*)   : ;;
-      *)     _hop_bad=1 ;;
-    esac
-    if [ "$_hop_bad" = "0" ]; then
-      _hs="${HY2_HOP%%-*}"; _he="${HY2_HOP##*-}"
-      case "${_hs}${_he}" in
-        ''|*[!0-9]*) _hop_bad=1 ;;
-      esac
-    fi
-    if [ "$_hop_bad" = "0" ]; then
-      # start==end 不是区间; 起点必须 <= 终点。
-      [ "$_hs" != "$_he" ] || _hop_bad=1
-      valid_port "$_hs" || _hop_bad=1
-      valid_port "$_he" || _hop_bad=1
-    fi
-    if [ "$_hop_bad" = "0" ] && [ "$((10#$_hs))" -gt "$((10#$_he))" ]; then
-      _hop_bad=1
-    fi
-    if [ "$_hop_bad" = "1" ]; then
-      warn "HY2_HOP='${HY2_HOP}' 不是合法的端口区间(应为 20000-30000), 已忽略"
-      HY2_HOP=""
-    fi
-  fi
+  # 链接与订阅里了。这里统一归一化/清掉, 让所有下游看到的值都是干净的。
+  # 与其他 UDP 业务端口的重叠在 validate_ports 与 setup_hy2_hop 双重拦截。
+  normalize_hy2_hop
   safe_state_scalars
   safe_cred_scalars
   return 0
@@ -1340,7 +1312,69 @@ get_server_ip(){
 # "failed to load config", 用户根本看不出是哪个变量错了, 所以提前拦。
 valid_port(){
   case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+  # 限 5 位以内: 防止超长数字串做 10# 算术时溢出回绕成合法端口
+  [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+# HY2_HOP 归一化: 统一写成无前导零的 start-end 十进制区间, 保证 mport /
+# server_ports / clash.yaml 里拿到的是干净值。非法区间清空并告警。
+normalize_hy2_hop(){
+  if [ -n "${HY2_HOP:-}" ]; then
+    local _hs _he _hop_bad=0
+    # 必须恰好一个 '-': 多段(20000-30000-40000)和无横线都拒绝
+    case "$HY2_HOP" in
+      *-*-*) _hop_bad=1 ;;
+      *-*)   : ;;
+      *)     _hop_bad=1 ;;
+    esac
+    if [ "$_hop_bad" = "0" ]; then
+      _hs="${HY2_HOP%%-*}"; _he="${HY2_HOP##*-}"
+      case "${_hs}${_he}" in
+        ''|*[!0-9]*) _hop_bad=1 ;;
+      esac
+      # 先剥前导零再限位数: 020000 是合法的 6 字符写法, 而 999999999999999 这类
+      # 超长数字串必须在做 10# 算术前挡掉(防溢出回绕成合法端口)。
+      _hs="${_hs#"${_hs%%[!0]*}"}"; _he="${_he#"${_he%%[!0]*}"}"
+      _hs="${_hs:-0}"; _he="${_he:-0}"
+      [ "${#_hs}" -le 5 ] && [ "${#_he}" -le 5 ] || _hop_bad=1
+    fi
+    if [ "$_hop_bad" = "0" ]; then
+      _hs=$((10#$_hs)); _he=$((10#$_he))
+      # 数值比较: 020000-20000 这种起点终点数值相等(只是前导零不同)也不能放过
+      [ "$_hs" -ne "$_he" ] || _hop_bad=1
+      valid_port "$_hs" || _hop_bad=1
+      valid_port "$_he" || _hop_bad=1
+    fi
+    if [ "$_hop_bad" = "0" ] && [ "$_hs" -gt "$_he" ]; then
+      _hop_bad=1
+    fi
+    if [ "$_hop_bad" = "1" ]; then
+      warn "HY2_HOP='${HY2_HOP}' 不是合法的端口区间(应为 20000-30000), 已忽略"
+      HY2_HOP=""
+    else
+      HY2_HOP="${_hs}-${_he}"
+    fi
+  fi
+}
+
+# 端口跳跃区间会 REDIRECT 到 HY2_PORT: 若把其他 UDP 协议的监听端口也圈进来,
+# 那些协议收到的包会被强行转给 HY2, 表现为"配置没变却突然连不上"。
+# 返回 0=有重叠, 1=无重叠(或区间无效)。HY2_PORT 自身落进区间是无害的(目标端口不变)。
+hop_overlaps_udp(){
+  [ -n "${HY2_HOP:-}" ] || return 1
+  local hs he sp tp
+  hs="${HY2_HOP%%-*}"; he="${HY2_HOP##*-}"
+  valid_port "$hs" && valid_port "$he" || return 1
+  hs=$((10#$hs)); he=$((10#$he))
+  if proto_on ss2022 && valid_port "${SS2022_PORT:-}"; then
+    sp=$((10#$SS2022_PORT))
+    [ "$sp" -ge "$hs" ] && [ "$sp" -le "$he" ] && return 0
+  fi
+  if proto_on tuic && valid_port "${TUIC_PORT:-}"; then
+    tp=$((10#$TUIC_PORT))
+    [ "$tp" -ge "$hs" ] && [ "$tp" -le "$he" ] && return 0
+  fi
+  return 1
 }
 
 validate_ports(){
@@ -1367,6 +1401,9 @@ validate_ports(){
   [ -z "$dup" ] || die "TCP 端口 ${dup} 被多个服务占用: $(printf '%s\n' $tl | awk -F: -v p="$dup" '$1==p{printf "%s ", $2}')"
   dup=$(printf '%s\n' $ul | awk -F: 'NF{print $1}' | sort | uniq -d | head -1)
   [ -z "$dup" ] || die "UDP 端口 ${dup} 被多个服务占用: $(printf '%s\n' $ul | awk -F: -v p="$dup" '$1==p{printf "%s ", $2}')"
+  if hop_overlaps_udp; then
+    die "端口跳跃区间 HY2_HOP=${HY2_HOP} 覆盖了其他 UDP 协议端口(会把流量 REDIRECT 给 HY2), 请换跳跃区间或调整 TUIC_PORT/SS2022_PORT"
+  fi
   return 0
 }
 
@@ -4005,8 +4042,13 @@ setup_hy2_hop(){
       hop_cleanup_rules; return 0 ;;
   esac
   start=$((10#$start)); end=$((10#$end))
-  if ! valid_port "$start" || ! valid_port "$end" || [ "$start" -gt "$end" ]; then
-    warn "HY2_HOP 格式错误(应为 20000-30000, 且起点<=终点), 跳过端口跳跃"
+  if ! valid_port "$start" || ! valid_port "$end" || [ "$start" -gt "$end" ] || [ "$start" -eq "$end" ]; then
+    warn "HY2_HOP 格式错误(应为 20000-30000, 且起点<终点), 跳过端口跳跃"
+    hop_cleanup_rules; return 0
+  fi
+  # 防御纵深: 手改 state.env 把跳跃区间改到别的 UDP 协议端口上时, 不生成劫持规则。
+  if hop_overlaps_udp; then
+    warn "HY2_HOP=${HY2_HOP} 与其他 UDP 协议端口重叠, 跳过端口跳跃以免劫持流量"
     hop_cleanup_rules; return 0
   fi
   # HY2_PORT 会原样进下面 unit 的 /bin/sh -c '...'。它正常来自已校验的 state,
@@ -10374,7 +10416,7 @@ hint_script_update(){
 maybe_self_update(){
   [ "${PN_NO_SELFUPDATE:-0}" = "1" ] && return 0
   [ "${PN_SELFUPDATED:-0}" = "1" ] && return 0
-  # 非 root 跑不到部署那一步(need_root 会拦), 没必要为此下一次两百多 KB,
+  # 非 root 跑不到部署那一步(need_root 会拦), 没必要为此下一次约 600KB,
   # 更没必要因为写不进 /root 而多打一条警告。
   [ "$(id -u 2>/dev/null || echo 1)" = "0" ] || return 0
 
@@ -10389,9 +10431,9 @@ maybe_self_update(){
   fi
   # 记下来, 后面的 hint_script_update 直接复用, 不用再下一次
   _PN_REMOTE_VER="$rv"
-  # 同版本也要往下走: v1.0 时代采用"覆盖同一 tag/Release"的发布方式,
+  # 同版本也要往下走: v1.0 时代采用过"覆盖同一 tag/Release"的发布方式,
   # 老机器上的 v1.0 可能内容各异。只比版本号的话那些机器永远收不到修复。
-  # v1.1 起版本严格递增并发布不可变 tag, 同号内容比对仍保留作兼容兜底。
+  # 现版本起严格递增并发布不可变 tag(v1.0.1 起), 同号内容比对保留作兼容兜底。
   # 远端比本地旧才真的返回(不降级)。
   local same_ver=0
   if [ "$rv" = "$SCRIPT_VERSION" ]; then
@@ -10421,8 +10463,10 @@ maybe_self_update(){
   # 半截文件也能通过 bash -n(语法恰好截断在语句边界), 加一道体积下限
   local sz
   sz=$(wc -c < "$tmp" 2>/dev/null || echo 0)
-  if [ "$sz" -lt 100000 ]; then
-    rm -f "$tmp"; warn "下载到的文件只有 ${sz} 字节(正常 200KB+), 已丢弃, 继续用 v${SCRIPT_VERSION}"; return 0
+  # 体积下限取 350KB(当前约 600KB 的 ~58%): bash -n 挡不住恰好在语句边界
+  # 截断的大半截脚本。旧阈值 100KB 在脚本涨到 600KB 后形同虚设。
+  if [ "$sz" -lt 350000 ]; then
+    rm -f "$tmp"; warn "下载到的文件只有 ${sz} 字节(正常 350KB+), 已丢弃, 继续用 v${SCRIPT_VERSION}"; return 0
   fi
   newv=$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$tmp" 2>/dev/null | head -1)
   if [ -z "$newv" ]; then
@@ -10751,7 +10795,7 @@ RULEUSAGE
 
 cmd_update(){
   need_root
-  local next extra self tmp newv cur force=0
+  local next extra self tmp newv cur force=0 sz=0
   # --force: 无视版本号与内容判断, 强制把远端脚本写下来。
   # 存在的意义是"自更新失效时的唯一自救口" —— 老版本的判据是纯版本号,
   # 遇到同版本重发会直接说"已是最新"并拒绝替换, 于是修复永远进不去。
@@ -10820,11 +10864,16 @@ cmd_update(){
     die "下载/校验失败 (网络不通、被拦截, 或各源内容不一致)。手动更新: curl -fsSL ${SCRIPT_URL} -o ${self}"
   fi
 
-  # 三道校验: 语法能过、里面有版本号。缺一不可 —— 网络劫持/半截文件/错误页
+  # 三道校验: 语法能过、体积达标、里面有版本号。缺一不可 —— 网络劫持/半截文件/错误页
   # 直接覆盖上去, 下次敲 proxy 就是一屏语法错误。
   if ! bash -n "$tmp" 2>/dev/null; then
     rm -f "$tmp"
     die "下载到的文件语法检查失败, 已丢弃(可能是网络劫持或文件不完整)"
+  fi
+  sz=$(wc -c < "$tmp" 2>/dev/null || echo 0)
+  if [ "$sz" -lt 350000 ]; then
+    rm -f "$tmp"
+    die "下载到的文件只有 ${sz} 字节(正常 350KB+), 已丢弃(疑似半截文件或被替换)"
   fi
   newv=$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$tmp" | head -1)
   if [ -z "$newv" ]; then
@@ -10837,9 +10886,9 @@ cmd_update(){
     die "下载到的文件不是本脚本(缺少身份标记), 已丢弃"
   fi
 
-  # 版本号相同就是"已是最新"? 不够 —— v1.0 时代采用覆盖同一 tag/Release 的
+  # 版本号相同就是"已是最新"? 不够 —— v1.0 时代采用过覆盖同一 tag/Release 的
   # 发布方式, 同号不同内容在老机器上是常态。只比版本号会让那些机器永远
-  # 停在几个月前有 bug 的那一份。v1.1 起版本严格递增, 这里保留同号内容比对
+  # 停在几个月前有 bug 的那一份。现版本严格递增, 这里保留同号内容比对
   # 作为兼容兜底: 内容不同照常替换, 完全相同才叫最新。
   local same_ver=0
   if [ "$newv" = "$cur" ]; then

@@ -21,7 +21,9 @@ jobs:
       PN_E2E_CONFIRM: "1"
     steps:
       - name: 检出
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 确认专用机器标记
         shell: bash

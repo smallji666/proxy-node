@@ -151,7 +151,7 @@ footer .sep{color:var(--line2)}
       <p class="sub">5 种协议自由组合 · 点选参数，生成一条可粘贴到 SSH 的命令</p>
       <p class="sub" style="margin-top:6px;opacity:.75">懒得点选？直接运行 <code style="color:#2dd4bf">bash setup-proxy.sh</code> 会出部署向导，按序号选协议即可</p>
     </div>
-    <span class="badge">v1.0</span>
+    <span class="badge">v1.0.1</span>
   </div>
 </header>
 
@@ -390,7 +390,23 @@ footer .sep{color:var(--line2)}
     var s = String(v == null ? "" : v).trim();
     if(!s) return "";
     if(!/^\d{1,5}$/.test(s) || +s < 1 || +s > 65535){ issue(label); return ""; }
-    return s;
+    // 返回十进制规范形式(去掉前导零): 与 generate_env / validate_ports 同口径,
+    // 也避免 0443 和 443 在端口冲突表里被当成两个不同 key 而漏报。
+    return String(+s);
+  }
+  function safeHop(v){
+    var s = String(v == null ? "" : v).trim();
+    if(!s) return "";
+    if(!RE_HOP.test(s)){ issue("UDP 端口跳跃区间"); return ""; }
+    // 先剥前导零再限 5 位: 020000 合法, 超长数字串防溢出
+    var parts = s.split("-").map(function(x){ x = x.replace(/^0+/, ""); return x || "0"; });
+    if(parts[0].length > 5 || parts[1].length > 5){ issue("UDP 端口跳跃区间"); return ""; }
+    var a = +parts[0], b = +parts[1];
+    // 与服务端 normalize_hy2_hop 同口径: 1<=start<end<=65535, 起终点不能相等,
+    // 输出去掉前导零。以前只查正则, 30000-20000 / 70000-80000 前端不报错,
+    // 到服务端才被静默忽略(用户以为开了跳跃实际没开)。
+    if(a < 1 || b > 65535 || a >= b){ issue("UDP 端口跳跃区间(需 1-65535 且起点小于终点)"); return ""; }
+    return a + "-" + b;
   }
   function safeText(v, re, label){
     var s = String(v == null ? "" : v).trim();
@@ -399,7 +415,7 @@ footer .sep{color:var(--line2)}
     return s;
   }
   var RE_DOMAIN = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
-  var RE_HOP    = /^\d{1,5}-\d{1,5}$/;
+  var RE_HOP    = /^\d{1,7}-\d{1,7}$/;
   var RE_NAME   = /^[^'"$`\\;&|<>(){}\[\]\r\n\t]+$/;
   var RE_ADDR   = /^(?:127\.0\.0\.1|0\.0\.0\.0|::1|localhost)$/;
   function badPort(v){ return !!v && (!/^\d+$/.test(v) || +v < 1 || +v > 65535); }
@@ -444,6 +460,7 @@ footer .sep{color:var(--line2)}
     var env = [];
     var ns = names();
     var tcpUse = {}, udpUse = {};
+    var otherUdp = {};
     function mark(map, port, label){
       if(!map[port]) map[port] = [];
       if(map[port].indexOf(label) < 0) map[port].push(label);
@@ -459,9 +476,9 @@ footer .sep{color:var(--line2)}
       var eff = v || f.def;
       if(f.name === "reality") mark(tcpUse, eff, "reality");
       else if(f.name === "hy2") mark(udpUse, eff, "hy2");
-      else if(f.name === "ss2022"){ mark(tcpUse, eff, "ss2022"); mark(udpUse, eff, "ss2022"); }
+      else if(f.name === "ss2022"){ mark(tcpUse, eff, "ss2022"); mark(udpUse, eff, "ss2022"); mark(otherUdp, eff, "ss2022"); }
       else if(f.name === "anytls") mark(tcpUse, eff, "anytls");
-      else if(f.name === "tuic") mark(udpUse, eff, "tuic");
+      else if(f.name === "tuic"){ mark(udpUse, eff, "tuic"); mark(otherUdp, eff, "tuic"); }
     });
 
     if(state.dest === "custom"){
@@ -469,7 +486,7 @@ footer .sep{color:var(--line2)}
       if(d) env.push("REALITY_DEST=" + q(d));
     }
     if(el("obfs").checked) env.push("ENABLE_OBFS=" + q("1"));
-    var hop = safeText(val("hop"), RE_HOP, "UDP 端口跳跃区间");
+    var hop = safeHop(val("hop"));
     if(hop) env.push("HY2_HOP=" + q(hop));
     if(el("subHttp").checked){
       env.push("SUB_HTTP=" + q("1"));
@@ -487,6 +504,14 @@ footer .sep{color:var(--line2)}
           CONFLICTS.push(pair[0] + " " + p + " 被 " + pair[1][p].join(" / ") + " 同时占用");
       });
     });
+    // 跳跃区间 REDIRECT 到 HY2_PORT: 覆盖 ss2022 / tuic 的 UDP 端口会把它们的流量劫给 HY2。
+    if(hop){
+      var hp = hop.split("-"), hs = +hp[0], he = +hp[1];
+      Object.keys(otherUdp).sort(function(a, b){ return a - b; }).forEach(function(p){
+        if(+p >= hs && +p <= he)
+          CONFLICTS.push("端口跳跃 UDP " + hop + " 区间覆盖了 " + otherUdp[p].join("/") + " 的端口 " + p);
+      });
+    }
     var nm = safeText(val("nodeName"), RE_NAME, "节点名");
     if(nm && nm !== "Node") env.push("NODE_NAME=" + q(nm));
 
@@ -499,7 +524,7 @@ footer .sep{color:var(--line2)}
     // 环境变量只作用于最后那一步 bash, 所以放在 install 之后。
     // 必须带超时: 目标被阻断时无超时的 curl 会长时间停在"连接中"不给任何输出,
     // 用户以为脚本坏了, 其实还在等一个永远不来的 SYN。
-    // 别再往上加保险: 这条命令已经 200 字符出头, 每多一段都在劝退第一次用的人。
+    // 别再往上加保险: 这条命令已经接近 300 字符, 每多一段都在劝退第一次用的人。
     return "f=$(mktemp)&&curl -fsSL --connect-timeout 10 -m 120 " + REPO + " -o \"$f\"&&" +
            "bash -n \"$f\"&&install -m755 \"$f\" /root/setup-proxy.sh&&rm \"$f\"&&" +
            prefix + "bash /root/setup-proxy.sh " + sub;

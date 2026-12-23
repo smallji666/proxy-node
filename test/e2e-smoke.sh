@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# 真机 E2E 冒烟: 只在专用、可随时重装的自托管 runner 上运行。
+# 真机 E2E 冒烟: 只在专用、可随时重装的机器上运行(自托管 runner 或直接一次性 VPS)。
+# 不依赖 GitHub runner, 在一次性 VPS 上手动跑:
+#   printf 'proxy-node-e2e-ok\n' > /etc/proxy-node-e2e-allowed
+#   PN_E2E_CONFIRM=1 bash test/e2e-smoke.sh
 # 三道闸门缺一不可, 防止有人在本地开发机上误跑:
 #   1) root
 #   2) /etc/proxy-node-e2e-allowed 内容恰好是 proxy-node-e2e-ok
@@ -49,6 +52,31 @@ echo "== 4. 自带自检 =="
 bash setup.sh verify || bail "proxy verify 未通过"
 bash setup.sh dnstest || bail "proxy dnstest 未通过"
 
+echo "== 4b. 五协议真实客户端握手与转发(selftest) =="
+# 只看 systemctl is-active 抓不到"进程活着但握手失败/转发不通"。selftest 用内核
+# 客户端从回环真连五协议并请求境外 204。必须 5 个全通且 0 跳过 —— 跳过不算通过。
+st_out=$(bash setup.sh selftest 2>&1) || { printf '%s\n' "$st_out"; bail "proxy selftest 失败"; }
+printf '%s\n' "$st_out"
+grep -q '全部通过: 5 个协议' <<< "$st_out" || bail "五协议未全部实测通过(存在失败或跳过)"
+
+echo "== 4c. 端口跳跃(HY2_HOP)落地与重叠拦截 =="
+HY2_HOP=20000-20100 PN_NO_SELFUPDATE=1 ASSUME_YES=1 bash setup.sh install
+systemctl is-active --quiet hy2-hop || bail "开启 HY2_HOP 后 hy2-hop.service 未启动"
+iptables -t nat -S PREROUTING 2>/dev/null | grep -F -- '--dport 20000:20100' | grep -q 'REDIRECT' \
+  || bail "iptables 缺少 20000:20100 的 REDIRECT 规则"
+# 覆盖 TUIC UDP 8443 的跳跃区间必须在 validate_ports 被拒(动系统配置前 die)
+if ASSUME_YES=1 PN_NO_SELFUPDATE=1 HY2_HOP=8000-9000 PROTOCOLS="reality,hy2,tuic" \
+     bash setup.sh install >/tmp/pn-hop-conflict.log 2>&1; then
+  bail "覆盖 TUIC_PORT 的 HY2_HOP 重叠区间竟被放行"
+fi
+grep -q '端口跳跃区间' /tmp/pn-hop-conflict.log || {
+  cat /tmp/pn-hop-conflict.log; bail "重叠拒绝的报错原因不符合预期"; }
+rm -f /tmp/pn-hop-conflict.log
+HY2_HOP="" PN_NO_SELFUPDATE=1 ASSUME_YES=1 bash setup.sh install
+if systemctl is-active --quiet hy2-hop 2>/dev/null; then
+  bail "关闭 HY2_HOP 后 hy2-hop 仍在运行"
+fi
+
 echo "== 5. 管理命令冒烟 =="
 bash setup.sh version
 bash setup.sh status >/dev/null
@@ -68,6 +96,18 @@ proto_list=$(bash setup.sh proto list)
 grep -qE 'tuic[[:space:]]+已启用' <<< "$proto_list" || bail "proto add tuic 未生效: $proto_list"
 systemctl is-active --quiet sing-box || bail "proto 往返后 sing-box 未运行"
 bash setup.sh verify || bail "proto 往返后 verify 未通过"
+
+echo "== 5c. 订阅 HTTP 服务(SUB_HTTP)白名单与 404 =="
+SUB_HTTP=1 PN_NO_SELFUPDATE=1 ASSUME_YES=1 bash setup.sh install
+systemctl is-active --quiet proxy-sub || bail "SUB_HTTP=1 后 proxy-sub 服务未启动"
+SP=$(sed -n 's/^SUB_PORT=//p' /etc/proxy-node/state.env | tail -1 | tr -d "'[:space:]")
+[ -n "$SP" ] || bail "state.env 里没有 SUB_PORT"
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${SP}/${TOKEN}/clash.yaml")
+[ "$code" = "200" ] || bail "订阅白名单文件返回 $code (期望 200)"
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${SP}/")
+[ "$code" = "404" ] || bail "订阅根路径返回 $code (期望 404, 目录可能被列出)"
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${SP}/wrongtoken/clash.yaml")
+[ "$code" = "404" ] || bail "错误 token 返回 $code (期望 404)"
 
 if [ "${PN_E2E_KEEP:-0}" = "1" ]; then
   echo "== 保留现场(PN_E2E_KEEP=1) =="
