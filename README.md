@@ -3,14 +3,14 @@
 [![version](https://img.shields.io/github/v/release/smallji666/proxy-node?label=version&color=blue)](https://github.com/smallji666/proxy-node/releases/latest)
 [![license](https://img.shields.io/github/license/smallji666/proxy-node)](LICENSE)
 
-一条命令在 VPS 部署 **Reality / Hysteria2 / SS2022 / AnyTLS / TUIC v5**。自带向导、VPS 优化、订阅生成、安全自检。面向小内存 VPS + 小火箭 / v2rayN / Clash。
+一条命令在 VPS 部署 **Reality / Hysteria2 / SS2022 / AnyTLS / TUIC v5**。自带向导、VPS 优化、UA 自适应订阅、加密备份、每日巡检与告警、安全自检。面向小内存 VPS + 小火箭 / v2rayN / Clash。
 
 - 5 协议自由组合，幂等安装，多设备凭据可单独吊销
 - 三端订阅自带 DNS 分流 + STUN/WebRTC 拦截 + 未列域名全代理
 - 二进制 SHA-256 校验、证书指纹固定、systemd 沙箱、订阅 token 常量时间比较
 - 本地生成、不向第三方上报、输入先清洗再落盘
 
-不想读文档？[打开在线命令生成器](https://smallji666.github.io/proxy-node/)（GitHub Pages 网页，参数只在浏览器本地拼接；[源码](docs/index.html)）：点选协议和参数，直接吐出一条能粘到 SSH 的命令（含端口范围、字符白名单、端口跳跃上下界与 TCP/UDP 端口及跳跃区间重叠的即时校验）。
+不想读文档？[打开在线命令生成器](https://smallji666.github.io/proxy-node/)（GitHub Pages 网页，参数只在浏览器本地拼接；[源码](docs/index.html)）：点选协议和参数，直接吐出一条能粘到 SSH 的命令（含端口范围、字符白名单、端口跳跃上下界与 TCP/UDP 端口及跳跃区间重叠的即时校验）。与主流高星项目的能力对标见 [docs/COMPARISON.md](docs/COMPARISON.md)，维护不变量见 [AGENTS.md](AGENTS.md)。
 
 装完敲 `proxy` 就是这个界面（按 `menu()` 里的真实文案绘制，不是真机截图）：
 
@@ -40,13 +40,13 @@ f=$(mktemp)&&curl -fsSL --connect-timeout 10 -m 120 https://raw.githubuserconten
 
 d=$(mktemp -d)&&cd "$d"&&curl -fsSLO https://github.com/smallji666/proxy-node/releases/latest/download/setup.sh&&curl -fsSLO https://github.com/smallji666/proxy-node/releases/latest/download/setup.sh.sha256&&sha256sum -c setup.sh.sha256&&install -m755 setup.sh /root/setup-proxy.sh&&cd /root&&rm -rf "$d"&&bash /root/setup-proxy.sh
 
-也可按不可变 tag 固定版本下载：`https://raw.githubusercontent.com/smallji666/proxy-node/v1.0.1/setup.sh`。Release 正文同样写有脚本 SHA-256；要防维护者账号本身被替换，再配 `PN_UPDATE_PUBKEY` 启用 GPG 验签。仓库内脚本当前哈希如下：
+也可按不可变 tag 固定版本下载：`https://raw.githubusercontent.com/smallji666/proxy-node/v1.1.0/setup.sh`。Release 正文同样写有脚本 SHA-256；要防维护者账号本身被替换，再配 `PN_UPDATE_PUBKEY`（本地公钥文件或 `https://` 地址）启用 GPG 验签。仓库内脚本当前哈希如下：
 
-脚本 SHA-256：`16df1cb6eaa0a8cbdc447b41ca1bd3f712f84bee8ee58b11f43ae225db19caeb`（与 `setup.sh.sha256` 一致，由 `scripts/sync-copies.sh` 自动更新）
+脚本 SHA-256：`cf5a4ae580ac1a37ed5db4921b5b0b14080f6d41934c5f642cfd905e004fb0e0`（与 `setup.sh.sha256` 一致，由 `scripts/sync-copies.sh` 自动更新）
 
 向导可多选（`1 3` / `1,2,5`），回车默认 `Reality+Hysteria2`；跳过向导：`PROTOCOLS=reality,hy2 bash /root/setup-proxy.sh install`。装完信息在 `/root/proxy-info.txt`。
 
-当前 **v1.0.1**。`proxy update` 不只比版本号，还比对脚本 SHA-256：清单可用时必须与仓库里的 `setup.sh.sha256` 一致才替换；官方 raw 拿不到时清单走两个镜像交叉核对。默认严格模式，官方和镜像都拿不到可信清单就拒绝更新（`PN_STRICT_UPDATE=0` 才退回“仅按下载物自证”，不建议）。自建源 / fork 可用 `scripts/sign-release.sh` 签名，用户配 `PN_UPDATE_PUBKEY=/path/to/pubkey.asc` 后启用 GPG 验签。
+当前 **v1.1.0**。`proxy update` 不只比版本号，还比对脚本 SHA-256：清单可用时必须与仓库里的 `setup.sh.sha256` 一致才替换；官方 raw 拿不到时清单走两个镜像交叉核对。默认严格模式，官方和镜像都拿不到可信清单就拒绝更新（`PN_STRICT_UPDATE=0` 才退回“仅按下载物自证”，不建议）。自建源 / fork 可用 `scripts/sign-release.sh` 生成 `setup.sh.asc` 与 `setup.sh.sha256.asc`，用户配 `PN_UPDATE_PUBKEY=/path/to/pubkey.asc` 或 `https://.../pubkey.asc` 后启用 GPG 验签。
 
 > 装过 2026-12-19 之前旧历史版本（v1.0–v1.4）的机器：旧代码只比版本号，或认为远端重置后的 v1.0 不比本地新（不降级），`proxy update` 会直接跳过，旧版也没有 `--force`，**必须重跑一次上面的安装命令**；`proxy update --force` 只给已拿到新版、想强制重写的人用。
 
@@ -59,7 +59,8 @@ proxy                         # 交互菜单（7 个分类，二级菜单）
 proxy update / update install # 更新脚本 + 刷新单元 + 重新生成订阅 / 更新后立即重装
 proxy update --force          # 强制重写(仅新版可用; 老机器重跑安装命令)
 proxy update rollback         # 回滚上一版
-proxy version / info / status
+proxy version / info / status [--json]
+proxy inspect [--json|--prom] # 每日巡检: 服务/证书到期/IP 变化/内核指纹, 告警推 PN_WEBHOOK
 proxy wizard / optimize / timezone
 proxy sub                     # 重新生成订阅
 proxy sub --rotate            # 换掉订阅 token（链接泄露时用，旧链接立即失效，节点凭据不变）
@@ -71,7 +72,8 @@ proxy restart / logs [xray|hy2|sb|hop]
 proxy audit [--dnsbl] / dnstest / speed / selftest / diag
 proxy egress [socks5://…|off] # 上游出口(住宅 IP)
 proxy verify [--fix]          # 安全自检
-proxy user [list|add|link|rm] / reset / backup / restore <文件>
+proxy user [list|add|link|rm|expire <名字> <+天数|YYYY-MM-DD|off>] / reset
+proxy backup [--encrypt] / restore <文件>  # .enc 自动解密; 口令 PN_BACKUP_PASS
 proxy install --clean / clean [--all]
 proxy upgrade [xray] [latest|版本号] / upgrade --rollback  # 只升级 Xray
 proxy upgrade hy2 [版本] / upgrade singbox [版本]  # 走 install 幂等重装, 追最新或固定版本
@@ -111,7 +113,9 @@ proxy dest [list|set 域名|set random]  # 伪装站
 | `PN_STRICT_UPDATE` | `1` | `1` = 拿不到 `setup.sh.sha256` 清单就拒绝自更新；`0` 才退回“仅按下载物自证”的宽松模式（不建议） |
 | `DYNAMIC_SUB` | `0` | `1` = 动态订阅，按请求 Host 渲染节点地址（DDNS/换 IP 免重发订阅） |
 | `SUB_HOST` | 空 | 固定对外域名；配了只认这个 Host，防 token 被拿去拼出指向别处的订阅 |
-| `PN_UPDATE_PUBKEY` | 空 | 指向你信任的公钥文件，启用 detached GPG 签名校验（需本机有 `gpg`） |
+| `PN_UPDATE_PUBKEY` | 空 | 指向你信任的公钥文件或 `https://` 地址，启用 detached GPG 签名校验（需本机有 `gpg`） |
+| `PN_WEBHOOK` / `PN_METRICS` | 空 / `0` | 巡检告警推送（`tg:<token>:<chat_id>` / `wecom:<key>` / 自定义 URL）；`1` 时写 `<token>/metrics.txt` Prometheus 指标 |
+| `PN_BACKUP_PASS` / `PN_BACKUP_ENCRYPT` / `PN_AUTO_EXPIRE` | 空 / `0` / `0` | 加密备份口令与开关（`backup --encrypt`）；`1` 时巡检自动吊销到期设备 |
 | `HY2_INSECURE` / `ALLOW_UNVERIFIED_BIN` / `PN_NO_SELFUPDATE` | `0` | 调试/特殊场景 |
 | `ASSUME_YES` | `0` | `1` = 全程不询问（自动化部署用；已有凭据仍复用，不会重置） |
 | `PN_AUTO_RULES` | `1` | `0` = 安装时不拉远程直连名单，只用内置清单 |
@@ -164,7 +168,7 @@ base64.txt / links.txt      通用订阅 / 原始链接
 client-guide.md             客户端配置指南
 ```
 
-`SUB_HTTP=1` 起静态服务，默认只监听 `127.0.0.1`，只响应 `/<token>/<白名单文件名>`，其余 404。手机取订阅先建 SSH 隧道。
+`SUB_HTTP=1` 起静态服务，默认只监听 `127.0.0.1`，只响应 `/<token>/<白名单文件名>`，其余 404（连续失败触发 429 限流防 token 枚举）。手机取订阅先建 SSH 隧道。客户端可只填一个 `/<token>/sub` 地址：服务端按 User-Agent 自动返回对应格式（也支持 `?format=clash.yaml` 覆盖），小火箭返回节点并附 `X-Proxy-Node-Config` 头提示另导配置。
 
 **纯节点链接**（`base64`/`links`/`v2rayn*.txt`）不含 DNS 字段，需客户端自己配分流；要开箱即用的防泄露用 `shadowrocket.conf` / `clash.yaml` / `singbox.json`。
 
@@ -232,7 +236,7 @@ proxy egress                                   # 查看 + 实测
 proxy egress off                               # 关闭
 ```
 
-动态 IP 要配 DDNS；两跳延迟上升；上游挂了不自动回落直连（防暴露）；WARP 段同样被标机房。只对 **reality / ss2022 / anytls / tuic** 生效——hysteria2 由独立进程承载，不吃 xray/sing-box 的 outbounds，仍从本机 IP 直出。
+动态 IP 要配 DDNS；两跳延迟上升；上游挂了不自动回落直连（防暴露）；WARP 段同样被标机房。对 **reality / hy2 / ss2022 / anytls / tuic** 全部生效：HY2 服务端官方支持 `socks5`/`http` 出站，已与其余协议一起接上游（HTTP 上游不支持 UDP，建议用 `socks5://`；内核过旧会自动退回直连并告警）。
 
 ### Claude / Anthropic 风控
 

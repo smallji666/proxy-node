@@ -17,7 +17,7 @@ FNS="$TD/f.sh"
 # shellcheck source=lib/extract.sh
 . "$(dirname "$0")/lib/extract.sh"
 extract_fns "$SRC" "$FNS" \
-  proto_on sb_enabled parse_egress valid_ipv4 extract_ipv4 egress_probe_ip wait_active apply_egress \
+  proto_on sb_enabled parse_egress valid_ipv4 extract_ipv4 egress_probe_ip wait_active apply_egress write_hy2_config \
   || { echo "FAIL 无法抽取出口代理相关函数"; exit 1; }
 
 P=0; F=0
@@ -115,30 +115,35 @@ t "服务第 1 次就绪即返回"   "$(bash "$TD/wait.sh" "$FNS" 1 2>/dev/null)
 t "服务第 5 次才就绪也成功" "$(bash "$TD/wait.sh" "$FNS" 5 2>/dev/null)" OK
 t "服务始终不起来判失败"    "$(bash "$TD/wait.sh" "$FNS" 999 2>/dev/null)" FAIL
 
-# --- apply_egress 的拦截条件: 只在"启用出口"时拦, 关闭时必须放行 ---
-# 回归的 bug: 只开 hy2 的机器(先开 reality 配过出口, 后改成只开 hy2)
-# 执行 `proxy egress off` 会被判成关闭失败并回滚, 出口永远关不掉。
+# --- apply_egress 的守卫与分发: 只开 hy2 也能走上游, 关闭时必须放行 ---
+# hysteria2 官方支持 socks5/http 出站(不写 acl 时第一项即默认出站), 所以
+# 启用/关闭出口都必须写 hy2 配置, 不再因"只开 hy2"拒绝。
 cat > "$TD/apply.sh" <<'EOF'
 source "$1"
 PROTOCOLS="$2"
 EGRESS_URL="$3"
 DEST="www.bing.com"
-# 桩掉真正写配置/重启服务的部分, 只看守卫逻辑
+# 桩掉真正写配置/重启服务的部分, 只看守卫与分发逻辑
 write_xray_config(){ echo "xray-called"; }
 write_singbox_config(){ echo "sb-called"; }
+write_hy2_config(){ echo "hy2-called"; }
 systemctl(){ return 0; }
 wait_active(){ return 0; }
-if apply_egress; then echo "rc=0"; else echo "rc=1"; fi
+if apply_egress; then echo "rc=0"; else echo "rc=$?"; fi
 EOF
 t "关闭出口(hy2-only)必须放行" \
   "$(bash "$TD/apply.sh" "$FNS" "hy2" "" 2>/dev/null | tail -1)" "rc=0"
-t "启用出口(hy2-only)必须拦住" \
-  "$(bash "$TD/apply.sh" "$FNS" "hy2" "socks5://1.2.3.4:1080" 2>/dev/null | tail -1)" "rc=1"
+t "启用出口(hy2-only)放行" \
+  "$(bash "$TD/apply.sh" "$FNS" "hy2" "socks5://1.2.3.4:1080" 2>/dev/null | tail -1)" "rc=0"
+t "启用出口(hy2-only)会重写 hy2 配置" \
+  "$(bash "$TD/apply.sh" "$FNS" "hy2" "socks5://1.2.3.4:1080" 2>/dev/null | grep -c hy2-called)" "1"
+t "关闭出口(hy2-only)同样摘掉 hy2 出口" \
+  "$(bash "$TD/apply.sh" "$FNS" "hy2" "" 2>/dev/null | grep -c hy2-called)" "1"
 t "启用出口(reality)放行" \
   "$(bash "$TD/apply.sh" "$FNS" "reality" "socks5://1.2.3.4:1080" 2>/dev/null | tail -1)" "rc=0"
 t "关闭出口(reality)会重写 xray 配置" \
   "$(bash "$TD/apply.sh" "$FNS" "reality" "" 2>/dev/null | grep -c xray-called)" "1"
-t "关闭出口(hy2-only)不碰任何配置" \
+t "关闭出口(hy2-only)不碰 xray/sing-box 配置" \
   "$(bash "$TD/apply.sh" "$FNS" "hy2" "" 2>/dev/null | grep -c 'xray-called\|sb-called')" "0"
 
 echo "----------------------------------------"

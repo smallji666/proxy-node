@@ -61,8 +61,8 @@ PN_QUERY_MODE=0
 # 不再覆盖旧 tag/Release(v1.0.1 起落地自动 Release)。变更记录见 CHANGELOG.md。
 # BUILD_DATE 由 scripts/stamp-build-date.sh 在发版前自动写入, CI 会与最近一次
 # 修改 setup.sh 的提交日期比对, 防止改了代码却忘了更新构建日期。
-SCRIPT_VERSION="1.0.1"
-BUILD_DATE="2026-12-24"
+SCRIPT_VERSION="1.1.0"
+BUILD_DATE="2026-12-31"
 STATE_DIR="/etc/proxy-node"
 STATE_FILE="${STATE_DIR}/state.env"
 USERS_FILE="${STATE_DIR}/users.txt"
@@ -1754,7 +1754,7 @@ fetch_script_manifest(){
 # 注意: 清单与脚本来自同一仓库, 所以这道闸门主要防"单镜像被替换/官方 raw 被
 # 局部劫持", 不是防仓库维护者本身。要防后者必须配置 PN_UPDATE_PUBKEY。
 verify_script_trust(){
-  local f="$1" got="" manifest="" want="" key="${PN_UPDATE_PUBKEY:-}" gh="" sig=""
+  local f="$1" got="" manifest="" want="" key="${PN_UPDATE_PUBKEY:-}" gh="" sig="" keyfile=""
   got=$(file_sha256 "$f" 2>/dev/null) || return 1
   [ -n "$got" ] || return 1
 
@@ -1781,13 +1781,24 @@ verify_script_trust(){
 
   [ -n "$key" ] || return 0
   command -v gpg >/dev/null 2>&1 || { warn "已配置 PN_UPDATE_PUBKEY 但系统没有 gpg, 拒绝更新"; return 1; }
-  [ -f "$key" ] || { warn "PN_UPDATE_PUBKEY 指向的文件不存在: ${key}"; return 1; }
   gh=$(mktemp -d 2>/dev/null) || return 1
   sig=$(mktemp 2>/dev/null) || { rm -rf "$gh"; return 1; }
+  # PN_UPDATE_PUBKEY 支持本地公钥文件或 https:// 公钥地址 —— 后者让一键启用
+  # 验签成为可能, 不必先把 .asc 手工传到每台 VPS。
+  keyfile="$key"
+  case "$key" in
+    https://*|http://*)
+      keyfile="${gh}/pubkey.asc"
+      if ! curl -fsSL --connect-timeout 8 --max-time 30 -o "$keyfile" "$key" 2>/dev/null; then
+        warn "拉取 PN_UPDATE_PUBKEY 失败: ${key}"; rm -f "$sig"; rm -rf "$gh"; return 1
+      fi
+      ;;
+  esac
+  [ -f "$keyfile" ] || { warn "PN_UPDATE_PUBKEY 指向的文件不存在: ${key}"; rm -f "$sig"; rm -rf "$gh"; return 1; }
   if ! curl -fsSL --connect-timeout 8 --max-time 30 -o "$sig" "$SCRIPT_SIG_URL" 2>/dev/null; then
     warn "拿不到脚本签名 ${SCRIPT_SIG_URL}, 拒绝更新"; rm -f "$sig"; rm -rf "$gh"; return 1
   fi
-  if ! gpg --homedir "$gh" --batch --quiet --import "$key" >/dev/null 2>&1 \
+  if ! gpg --homedir "$gh" --batch --quiet --import "$keyfile" >/dev/null 2>&1 \
      || ! gpg --homedir "$gh" --batch --quiet --verify "$sig" "$f" >/dev/null 2>&1; then
     warn "脚本 GPG 签名校验失败, 拒绝更新"; rm -f "$sig"; rm -rf "$gh"; return 1
   fi
@@ -3141,6 +3152,7 @@ UNIT
 # 还不认 sniff 再丢 sniff —— 不至于为了一个新特性把整个服务搞挂。
 write_hy2_config(){
   local sniff="$1" v4="${2:-1}" cfg_tmp=""
+  local eg_line="" eg_scheme="" eg_host="" eg_port="" eg_user="" eg_pass="" eg_added=0
   # 同 Xray: 先写临时文件再原子替换, 半截 YAML 会让服务起不来。
   mkdir -p "$(dirname "$HY2_CFG")"
   cfg_tmp=$(mktemp "$(dirname "$HY2_CFG")/.config.XXXXXX.yaml") || die "无法创建 Hysteria2 配置临时文件"
@@ -3170,18 +3182,45 @@ write_hy2_config(){
       echo "  rewriteDomain: true"
       echo ""
     fi
-    if [ "$v4" = "1" ]; then
+    # 出站: 不写 acl 时 outbounds 第一项即默认出站, 所有流量都走它。
+    # 配了上游出口时把 socks5/http 放第一位(v4_only 退为第二项), 这样 HY2
+    # 也和 reality/ss2022/anytls/tuic 一样能走住宅 IP, 不再从机房直出。
+    # 官方文档确认 hysteria2 服务端支持 direct / socks5 / http 三类出站。
+    if [ -n "${EGRESS_URL:-}" ] && eg_line=$(parse_egress "$EGRESS_URL" 2>/dev/null); then
+      IFS='|' read -r eg_scheme eg_host eg_port eg_user eg_pass <<< "$eg_line"
+      case "$eg_scheme" in
+        socks)
+          echo "outbounds:"
+          echo "  - name: pn_egress"
+          echo "    type: socks5"
+          echo "    socks5:"
+          echo "      addr: \"${eg_host}:${eg_port}\""
+          [ -n "$eg_user" ] && echo "      username: \"${eg_user}\""
+          [ -n "$eg_pass" ] && echo "      password: \"${eg_pass}\""
+          eg_added=1
+          ;;
+        http)
+          echo "outbounds:"
+          echo "  - name: pn_egress"
+          echo "    type: http"
+          echo "    http:"
+          echo "      url: \"${EGRESS_URL}\""
+          eg_added=1
+          ;;
+      esac
+    fi
+    if [ "$eg_added" = "1" ] || [ "$v4" = "1" ]; then
+      [ "$eg_added" = "1" ] || echo "outbounds:"
       # 出站强制 IPv4: 客户端就算把 AAAA 结果 / IPv6 字面地址发过来,
       # direct.mode: 4 也只连 A 记录, 不会用 VPS 的 IPv6 出口直连出去。
       # 不用 acl 的 cidr("::/0") 拦 IPv6 —— 域名请求会先被解析, 只要域名有
       # AAAA 就命中那条规则, 整个连接被拒, 正常网站会一起断掉。
-      # outbounds 第一项即默认出站(hysteria2 的 default 语义), 不写 acl 时
-      # 所有流量都走它, 所以不需要额外加规则。
-      echo "outbounds:"
-      echo "  - name: v4_only"
-      echo "    type: direct"
-      echo "    direct:"
-      echo "      mode: 4"
+      if [ "$v4" = "1" ]; then
+        echo "  - name: v4_only"
+        echo "    type: direct"
+        echo "    direct:"
+        echo "      mode: 4"
+      fi
       echo ""
     fi
     if [ "$ENABLE_OBFS" = "1" ]; then
@@ -4924,6 +4963,243 @@ UNIT
   else
     warn "健康检查定时器启动失败, 已跳过"
   fi
+  install_inspect_timer
+}
+
+# ---------------- 每日巡检 / webhook / 可观测性 ----------------
+json_escape(){
+  local s="${1//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/ }"
+  s="${s//$'\r'/ }"
+  printf '%s' "$s"
+}
+
+# 告警推送: PN_WEBHOOK 支持三种写法
+#   tg:<bot_token>:<chat_id>      Telegram Bot
+#   wecom:<key>                   企业微信群机器人
+#   https://...                   Discord / 自定义 webhook (POST JSON)
+webhook_notify(){
+  local msg="$1" url="${PN_WEBHOOK:-}" payload="" tok cid key
+  [ -n "$url" ] || return 0
+  command -v curl >/dev/null 2>&1 || return 0
+  case "$url" in
+    tg:*)
+      tok="${url#tg:}"; cid="${tok##*:}"; tok="${tok%:*}"
+      [ -n "$tok" ] && [ -n "$cid" ] || return 1
+      payload="{\"chat_id\":\"$(json_escape "$cid")\",\"text\":\"$(json_escape "$msg")\"}"
+      curl -fsS --connect-timeout 8 --max-time 20 -X POST -H 'Content-Type: application/json' \
+        -d "$payload" "https://api.telegram.org/bot${tok}/sendMessage" >/dev/null 2>&1
+      ;;
+    wecom:*|wechat:*)
+      key="${url#*:}"
+      [ -n "$key" ] || return 1
+      payload="{\"msgtype\":\"text\",\"text\":{\"content\":\"$(json_escape "$msg")\"}}"
+      curl -fsS --connect-timeout 8 --max-time 20 -X POST -H 'Content-Type: application/json' \
+        -d "$payload" "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=${key}" >/dev/null 2>&1
+      ;;
+    *)
+      payload="{\"text\":\"$(json_escape "$msg")\",\"content\":\"$(json_escape "$msg")\"}"
+      curl -fsS --connect-timeout 8 --max-time 20 -X POST -H 'Content-Type: application/json' \
+        -d "$payload" "$url" >/dev/null 2>&1
+      ;;
+  esac
+}
+
+# 巡检事实收集: 写全局 INSPECT_FACTS / INSPECT_MSGS / INSPECT_WARNS,
+# 供人类可读 / JSON / Prometheus 三种渲染共用, 保证口径一致。
+INSPECT_FACTS=()
+INSPECT_MSGS=()
+INSPECT_WARNS=0
+inspect_add(){ INSPECT_FACTS+=("$1=$2"); }
+inspect_warn(){ INSPECT_MSGS+=("$1"); INSPECT_WARNS=$((INSPECT_WARNS + 1)); }
+
+inspect_collect(){
+  INSPECT_FACTS=(); INSPECT_MSGS=(); INSPECT_WARNS=0
+  local s b want got ip cert
+  inspect_add "version" "${SCRIPT_VERSION}"
+  inspect_add "protocols" "${PROTOCOLS:-reality,hy2}"
+  inspect_add "server_ip" "${SERVER_IP:-}"
+  for s in xray hysteria-server sing-box proxy-sub hy2-hop; do
+    case "$s" in
+      xray) proto_on reality || continue ;;
+      hysteria-server) proto_on hy2 || continue ;;
+      sing-box) sb_enabled || continue ;;
+      proxy-sub) [ "${SUB_HTTP:-0}" = "1" ] || continue ;;
+      hy2-hop) [ -n "${HY2_HOP:-}" ] || continue ;;
+    esac
+    got=$(systemctl is-active "$s" 2>/dev/null || echo unknown)
+    inspect_add "service_${s}" "$got"
+    [ "$got" = "active" ] || inspect_warn "服务 ${s} 状态异常: ${got}"
+  done
+  for cert in "/etc/hysteria/cert.pem|hysteria" "${SB_CERT}|sing-box"; do
+    b="${cert%%|*}"; s="${cert#*|}"
+    [ -f "$b" ] || continue
+    if command -v openssl >/dev/null 2>&1 && openssl x509 -in "$b" -noout -checkend 2592000 >/dev/null 2>&1; then
+      inspect_add "cert_${s}" "1"
+    else
+      inspect_add "cert_${s}" "0"
+      inspect_warn "证书 30 天内到期或已失效: ${b}"
+    fi
+  done
+  ip=$(get_server_ip)
+  if [ -n "$ip" ] && [ -n "${SERVER_IP:-}" ] && [ "$ip" != "$SERVER_IP" ]; then
+    inspect_add "ip_changed" "1"
+    inspect_warn "公网 IP 已变化: ${SERVER_IP} -> ${ip}; 未开 DYNAMIC_SUB 时需执行 proxy sub"
+  else
+    inspect_add "ip_changed" "0"
+  fi
+  for pair in "${XRAY_BIN}|${XRAY_BIN_SHA:-}" "${HY2_BIN}|${HY2_BIN_SHA:-}" "${SB_BIN}|${SB_BIN_SHA:-}"; do
+    b="${pair%%|*}"; want="${pair#*|}"
+    [ -n "$want" ] && [ -x "$b" ] || continue
+    got=$(file_sha256 "$b" 2>/dev/null) || continue
+    if [ "$got" != "$want" ]; then
+      inspect_warn "内核二进制哈希与安装记录不一致: $(basename "$b")"
+    fi
+  done
+  if [ -f "$USERS_FILE" ]; then
+    local u n d e ex_list="" ex_arr=()
+    while IFS='|' read -r u n d e || [ -n "$u" ]; do
+      [ -n "$u" ] || continue
+      if user_expired "${e:-}"; then
+        inspect_warn "设备凭据 ${n:-$u} 已于 ${e} 到期"
+        ex_list="${ex_list}|${u}"
+      fi
+    done < "$USERS_FILE"
+    # 默认只告警; PN_AUTO_EXPIRE=1 才自动吊销, 避免定时任务擅自作废凭据。
+    if [ "${PN_AUTO_EXPIRE:-0}" = "1" ] && [ -n "$ex_list" ]; then
+      IFS='|' read -r -a ex_arr <<< "${ex_list#|}"
+      for u in "${ex_arr[@]}"; do
+        if cmd_user rm "$u" >/dev/null 2>&1; then
+          inspect_warn "已自动吊销到期凭据: ${u:0:8}..."
+        else
+          inspect_warn "自动吊销失败: ${u:0:8}... (请手动 proxy user rm)"
+        fi
+      done
+    fi
+  fi
+}
+
+inspect_prom_body(){
+  local kv k v
+  printf '# HELP proxy_node_up Node state readable.\nproxy_node_up 1\n'
+  printf '# HELP proxy_node_warnings Number of inspection warnings.\nproxy_node_warnings %s\n' "$INSPECT_WARNS"
+  for kv in "${INSPECT_FACTS[@]}"; do
+    k="${kv%%=*}"; v="${kv#*=}"
+    case "$k" in
+      service_*)
+        printf 'proxy_node_service_up{service="%s"} ' "${k#service_}"
+        [ "$v" = "active" ] && printf '1\n' || printf '0\n'
+        ;;
+      cert_*)     printf 'proxy_node_cert_valid{cert="%s"} %s\n' "${k#cert_}" "$v" ;;
+      ip_changed) printf 'proxy_node_ip_changed %s\n' "$v" ;;
+    esac
+  done
+}
+
+cmd_inspect(){
+  need_root
+  load_state || die "尚未安装"
+  local sub="${1:-}" kv k v msg line="" first
+  inspect_collect
+  case "$sub" in
+    --json)
+      printf '{"version":"%s","warnings":%s,"facts":{' "$SCRIPT_VERSION" "$INSPECT_WARNS"
+      first=1
+      for kv in "${INSPECT_FACTS[@]}"; do
+        k="${kv%%=*}"; v="${kv#*=}"
+        [ "$first" = "1" ] || printf ','
+        printf '"%s":"%s"' "$(json_escape "$k")" "$(json_escape "$v")"
+        first=0
+      done
+      printf '},"messages":['
+      first=1
+      for msg in "${INSPECT_MSGS[@]}"; do
+        [ "$first" = "1" ] || printf ','
+        printf '"%s"' "$(json_escape "$msg")"
+        first=0
+      done
+      printf ']}\n'
+      ;;
+    --prom|--prometheus)
+      inspect_prom_body
+      if [ "${PN_METRICS:-0}" = "1" ] && [ -n "${SUB_TOKEN:-}" ] && [ -d "${SUB_DIR}/${SUB_TOKEN}" ]; then
+        inspect_prom_body > "${SUB_DIR}/${SUB_TOKEN}/metrics.txt" 2>/dev/null || warn "写入 metrics.txt 失败"
+        chmod 600 "${SUB_DIR}/${SUB_TOKEN}/metrics.txt" 2>/dev/null || true
+      fi
+      ;;
+    *)
+      echo "proxy-node 每日巡检 ($(date '+%F %T'))"
+      for kv in "${INSPECT_FACTS[@]}"; do
+        k="${kv%%=*}"; v="${kv#*=}"
+        case "$k" in
+          service_*) printf '  %-24s %s\n' "${k#service_}" "$v" ;;
+          cert_*)    printf '  %-24s %s\n' "证书 ${k#cert_}" "$([ "$v" = "1" ] && echo 有效 || echo '即将到期/失效')" ;;
+          ip_changed) printf '  %-24s %s\n' "公网 IP 变化" "$v" ;;
+        esac
+      done
+      if [ "$INSPECT_WARNS" -eq 0 ]; then
+        ok "巡检通过, 0 告警"
+      else
+        warn "巡检发现 ${INSPECT_WARNS} 项告警"
+        for msg in "${INSPECT_MSGS[@]}"; do echo "    - ${msg}"; done
+      fi
+      ;;
+  esac
+  # 有告警才推送, 避免每日定时刷屏; 恢复时不重复推送。
+  if [ "$INSPECT_WARNS" -gt 0 ] && [ -n "${PN_WEBHOOK:-}" ]; then
+    for msg in "${INSPECT_MSGS[@]}"; do line="${line}${msg}; "; done
+    webhook_notify "[proxy-node ${SCRIPT_VERSION}] ${line}" || warn "webhook 推送失败"
+  fi
+  return 0
+}
+
+install_inspect_timer(){
+  local self_path; self_path=$(self_hint)
+  if ! cat > /usr/local/bin/proxy-inspect.sh <<SH
+#!/usr/bin/env bash
+exec "${self_path}" inspect --prom >> /var/log/proxy-inspect.log 2>&1
+SH
+  then
+    warn "写入巡检脚本失败, 跳过每日巡检定时器"
+    return 1
+  fi
+  chmod 755 /usr/local/bin/proxy-inspect.sh || return 1
+  if ! cat > /etc/systemd/system/proxy-inspect.service <<'UNIT'
+[Unit]
+Description=Proxy daily inspection
+
+[Service]
+Type=oneshot
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+UMask=0077
+ExecStart=/usr/local/bin/proxy-inspect.sh
+UNIT
+  then
+    warn "写入巡检单元失败, 跳过每日巡检定时器"
+    return 1
+  fi
+  if ! cat > /etc/systemd/system/proxy-inspect.timer <<'UNIT'
+[Unit]
+Description=Run proxy daily inspection
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+UNIT
+  then
+    warn "写入巡检定时器失败, 跳过每日巡检"
+    return 1
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  enable_unit proxy-inspect.timer
+  systemctl start proxy-inspect.timer >/dev/null 2>&1 || warn "巡检定时器未能启动"
 }
 
 # ufw 是否真的在管规则。
@@ -6374,6 +6650,7 @@ import re
 import sys
 import socket
 import hmac
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.realpath(os.environ.get("SUB_ROOT", "/var/www/proxy-sub"))
@@ -6391,8 +6668,49 @@ ORIGIN_HOST = os.environ.get("SUB_SERVER_IP", "")
 ALLOW = {
     "clash.yaml", "singbox.json", "singbox-compat.json",
     "base64.txt", "v2rayn.txt", "v2rayn-safe.txt", "v2rayn-routed.json", "links.txt", "client-guide.md",
-    "shadowrocket.conf",
+    "shadowrocket.conf", "sub", "metrics.txt",
 }
+# UA 自适应订阅: 对标主流面板的 /<token>/sub 入口。客户端填一个地址即可,
+# 服务端按 User-Agent 返回对应格式; ?format=clash.yaml 可显式覆盖。
+UA_RULES = (
+    ("clash-verge", "clash.yaml"), ("clash.meta", "clash.yaml"),
+    ("mihomo", "clash.yaml"), ("flclash", "clash.yaml"),
+    ("clash", "clash.yaml"), ("stash", "clash.yaml"), ("concord", "clash.yaml"),
+    ("sing-box", "singbox.json"), ("sfa", "singbox.json"),
+    ("sfi", "singbox.json"), ("sfw", "singbox.json"),
+    ("nekoray", "v2rayn.txt"), ("nekobox", "v2rayn.txt"),
+    ("v2rayng", "v2rayn.txt"), ("v2rayn", "v2rayn.txt"),
+    ("shadowrocket", "base64.txt"),
+)
+FILE_FORMATS = set(ALLOW) - {"sub", "client-guide.md"}
+# 同 IP 连续 404 超过阈值返回 429, 抑制订阅 token 枚举(进程内, 有界清理)。
+FAIL_WINDOW = 60
+FAIL_LIMIT = 60
+FAILS = {}
+
+
+def pick_format(ua, want=""):
+    w = (want or "").strip().lower()
+    if w in FILE_FORMATS:
+        return w
+    u = (ua or "").lower()
+    for key, name in UA_RULES:
+        if key in u:
+            return name
+    return "base64.txt"
+
+
+def rate_limited(peer, now):
+    hits = [t for t in FAILS.get(peer, ()) if now - t < FAIL_WINDOW]
+    if len(hits) >= FAIL_LIMIT:
+        FAILS[peer] = hits
+        return True
+    hits.append(now)
+    FAILS[peer] = hits
+    if len(FAILS) > 512:  # 防止海量不同来源 IP 撑爆内存
+        for k in [k for k, v in FAILS.items() if not v or now - v[-1] >= FAIL_WINDOW]:
+            del FAILS[k]
+    return False
 # 与 setup.sh 的 valid_domain 同一套约束: 必须有 '.', 只含 [A-Za-z0-9.-],
 # 无连续点 / 首尾点 / 段首尾连字符 / 控制字符。Host 头来自客户端, 不校验
 # 就能把任意字节写进 YAML/JSON(注入新字段)或分享链接。
@@ -6444,11 +6762,23 @@ class Handler(BaseHTTPRequestHandler):
     # 超时后标准库自己会关连接(handle_one_request 捕获 TimeoutError), 不必额外处理。
     timeout = 30
 
+    def _deny(self):
+        now = time.monotonic()
+        peer = self.client_address[0] if self.client_address else "unknown"
+        if rate_limited(peer, now):
+            self.send_response(429)
+            self.send_header("Retry-After", str(FAIL_WINDOW))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self.send_error(404)
+
     def do_GET(self):
-        parts = [p for p in self.path.split("?", 1)[0].split("/") if p]
+        raw_path, _, query = self.path.partition("?")
+        parts = [p for p in raw_path.split("/") if p]
         # 必须正好两段, 且第一段不能是 . / .. (防目录穿越)
         if len(parts) != 2 or parts[0] in (".", "..") or parts[1] not in ALLOW:
-            self.send_error(404)
+            self._deny()
             return
         # token 必须真的等于本次订阅目录名。只靠"目录名难猜"不够:
         # 订阅根目录下若还有别的子目录, 里面的同名文件也会被读到。
@@ -6459,17 +6789,23 @@ class Handler(BaseHTTPRequestHandler):
             parts[0].encode("utf-8", "surrogateescape"),
             TOKEN.encode("utf-8", "surrogateescape"),
         ):
-            self.send_error(404)
+            self._deny()
             return
-        full = os.path.realpath(os.path.join(ROOT, parts[0], parts[1]))
+        want = ""
+        for kv in query.split("&"):
+            if kv.startswith("format="):
+                want = kv.split("=", 1)[1]
+                break
+        fname = pick_format(self.headers.get("User-Agent", ""), want) if parts[1] == "sub" else parts[1]
+        full = os.path.realpath(os.path.join(ROOT, parts[0], fname))
         if not full.startswith(ROOT + os.sep):
-            self.send_error(404)
+            self._deny()
             return
         try:
             with open(full, "rb") as fh:
                 body = fh.read()
         except OSError:
-            self.send_error(404)
+            self._deny()
             return
         # 动态渲染只在白名单文件、token 校验、目录穿越校验全部通过之后发生。
         # client-guide.md 是给人看的说明, 里面出现的 IP 也一起替换, 免得用户
@@ -6477,6 +6813,10 @@ class Handler(BaseHTTPRequestHandler):
         body = render_body(body, valid_host(self.headers.get("Host", "")))
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % fname)
+        self.send_header("X-Proxy-Node-Format", fname)
+        if fname == "base64.txt" and "shadowrocket" in self.headers.get("User-Agent", "").lower():
+            self.send_header("X-Proxy-Node-Config", "shadowrocket.conf")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -7825,6 +8165,10 @@ cmd_sub(){
 cmd_status(){
   need_root
   load_state || die "尚未安装"
+  if [ "${1:-}" = "--json" ]; then
+    cmd_inspect --json
+    return $?
+  fi
   echo
   hr
   echo -e "${M}服务状态${N}"
@@ -8071,6 +8415,14 @@ cmd_verify(){
       printf '  %b%-10s%b proxy-healthcheck.timer\n' "$R" "未运行" "$N"
       # 单元在但没在跑 = 定时自愈完全失效, 必须计入 bad, 否则末尾"自检通过"
       # 会和上面这行红字自相矛盾, 脚本退出码也还是 0。
+      bad=1
+    fi
+  fi
+  if systemctl cat proxy-inspect.timer >/dev/null 2>&1; then
+    if systemctl is-active --quiet proxy-inspect.timer; then
+      printf '  %b%-10s%b proxy-inspect.timer (每日巡检)\n' "$G" "运行中" "$N"
+    else
+      printf '  %b%-10s%b proxy-inspect.timer\n' "$R" "未运行" "$N"
       bad=1
     fi
   fi
@@ -8341,7 +8693,7 @@ cmd_diag(){
     echo
     echo "[3] 服务状态"
     found=0
-    for u in xray hysteria-server sing-box proxy-sub hy2-hop proxy-healthcheck.timer; do
+    for u in xray hysteria-server sing-box proxy-sub hy2-hop proxy-healthcheck.timer proxy-inspect.timer; do
       systemctl cat "$u" >/dev/null 2>&1 || continue
       found=1
       act=$(systemctl is-active "$u" 2>/dev/null)
@@ -8699,19 +9051,11 @@ wait_active(){
 
 # 把当前 EGRESS_URL 落到实际配置里并重启服务。客户端配置不需要改。
 apply_egress(){
-  # hysteria2 的 outbounds 只支持 direct/block, 没有"转发到上游代理"的能力。
-  # 只开 hy2 时这个功能无解, 必须直说, 不能让人以为配好了。
-  #
-  # 但只在"要启用出口"时才拦。关闭出口(EGRESS_URL 为空)不需要上游代理能力,
-  # 只要把 egress 从配置里摘掉重启就行 —— 以前这里无条件拦, 于是
-  # "先开 reality 配了出口, 后来改成只开 hy2" 的机器执行 `proxy egress off`
-  # 会被判成关闭失败并回滚, 出口永远关不掉。
-  if [ -n "${EGRESS_URL:-}" ] && ! proto_on reality && ! sb_enabled; then
-    warn "当前只开了 Hysteria2: 它不支持上游代理, egress 不会生效"
-    warn "想用住宅出口, 请再开一个 reality 或 anytls/tuic: PROTOCOLS=reality,hy2 bash setup-proxy.sh install"
-    # 必须返回失败: 调用方靠返回值决定是否报"已生效"并保留 EGRESS_URL。
-    # 以前返回 0 会让 cmd_egress 打印"上游出口已生效", 但配置一行没改 ——
-    # state 里躺着个假的 EGRESS_URL, audit 还以为流量走了住宅出口。
+  # 三个内核都支持上游出站: Xray / sing-box 走 outbounds, Hysteria2 服务端
+  # 官方支持 direct / socks5 / http 三类 outbounds, 不写 acl 时第一项即默认出站。
+  # 只在"没有任何支持出口的协议"时才拦; 关闭出口时永远放行, 避免旧配置残留。
+  if [ -n "${EGRESS_URL:-}" ] && ! proto_on reality && ! sb_enabled && ! proto_on hy2; then
+    warn "当前没有启用任何支持上游出口的协议"
     return 1
   fi
   local bad=0
@@ -8725,6 +9069,19 @@ apply_egress(){
     systemctl restart sing-box >/dev/null 2>&1
     wait_active sing-box || bad=1
   fi
+  if proto_on hy2; then
+    # 逐级回退: 老版本 hysteria2 不认 socks5/http outbound 时, 去掉 outbounds
+    # 退回 direct, 保证服务能起来; 同时报错让调用方知道这次出口没生效。
+    write_hy2_config 1 1
+    systemctl restart hysteria-server >/dev/null 2>&1
+    if ! wait_active hysteria-server; then
+      warn "Hysteria2 版本不支持上游出站, 已退回直连; 可执行 proxy upgrade hy2 升级内核"
+      write_hy2_config 1 0
+      systemctl restart hysteria-server >/dev/null 2>&1
+      wait_active hysteria-server || bad=1
+      [ "$bad" = "0" ] && bad=2
+    fi
+  fi
   # 返回验活结果, 让 cmd_egress 决定要不要回滚 state —— 以前写完就报
   # "已生效", 端口填错 / JSON 写坏时 REALITY 其实已经停了。
   return "$bad"
@@ -8735,7 +9092,7 @@ apply_egress(){
 cmd_egress(){
   need_root
   load_state || die "尚未安装"
-  local arg="${1:-}" line scheme host port ip old_egress="${EGRESS_URL:-}"
+  local arg="${1:-}" line scheme host port ip old_egress="${EGRESS_URL:-}" rc=0
 
   if [ -z "$arg" ]; then
     if [ -n "${EGRESS_URL:-}" ]; then
@@ -8800,16 +9157,18 @@ cmd_egress(){
     die "连不上这个上游代理: 检查地址/端口/账号密码, 以及本机到它是否可达"
   fi
   save_state
-  if ! apply_egress; then
-    # 配置已经写进 xray / sing-box 但服务没起来。不把 EGRESS_URL 退回原值的话,
-    # 下次 load_state 会一直带着一个让服务起不来的出口, 且屏幕上刚报过"成功"。
+  rc=0
+  apply_egress || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    # 配置已经写进 xray / sing-box / hysteria 但服务没起来。不把 EGRESS_URL
+    # 退回原值的话, 下次 load_state 会一直带着一个让服务起不来的出口,
+    # 且屏幕上刚报过"成功"。
     EGRESS_URL="$old_egress"
     apply_egress || warn "回滚出口后服务仍未启动, 请检查: proxy status / journalctl -u xray -n 30"
     save_state
-    # 只开 hy2 时 apply_egress 因"不支持上游代理"返回 1, 不是服务真没起来 ——
-    # 报错要说准, 否则用户照着"检查地址端口"查半天也找不到问题。
-    if ! proto_on reality && ! sb_enabled; then
-      die "当前只开了 Hysteria2, 不支持上游代理; 未保存出口设置 (需再开 reality 或 anytls/tuic)"
+    # rc=2: 服务起来了, 但 hysteria2 不认上游出站、已退回直连 —— 不是端口错。
+    if [ "$rc" = "2" ]; then
+      die "Hysteria2 内核不支持该上游出站类型, 已退回直连并回滚出口设置; 可执行 proxy upgrade hy2 升级内核"
     fi
     die "上游出口已写入但服务未能启动, 已回滚到之前的出口设置; 检查地址、端口与凭据"
   fi
@@ -8837,12 +9196,17 @@ cmd_egress(){
   if [ "$ip" = "$SERVER_IP" ]; then
     warn "出口 IP 和本机相同, 说明这个代理是透明转发, 对平台判定没有帮助"
   fi
-  # Hysteria2 由独立的 hysteria 进程承载, 跟 xray / sing-box 的 outbounds 无关,
-  # 所以它一定绕开上游出口。两个协议都开的时候以前只字未提, 用户会以为
-  # 两个节点都换了住宅 IP —— 实际用 hy2 那条线照样是机房 IP。
+  # HY2 官方文档确认服务端支持 socks5 / http 出站(不写 acl 时第一项即默认出站),
+  # 已与其余协议一起接上游出口; 只有 http 上游在协议层不支持 UDP, 需明确告知。
   if proto_on hy2; then
-    warn "Hysteria2 不支持上游代理: 它的流量仍从 ${SERVER_IP} 直出, 不受本次设置影响"
-    echo "   要让 hy2 也换出口, 只能用 reality / anytls / tuic 那几条线"
+    case "$arg" in
+      http://*|https://*)
+        warn "HTTP 上游不支持 UDP: HY2 的 UDP 流量可能被拒, 建议改用 socks5:// 上游"
+        ;;
+      *)
+        ok "Hysteria2 已通过 socks5 上游出站 (内核过旧时会自动退回直连)"
+        ;;
+    esac
   fi
   echo "  用 proxy audit 看这个 IP 的机房/代理标记"
 }
@@ -9465,6 +9829,17 @@ CHECK
 }
 
 # ---------------- 多设备凭据管理 ----------------
+# users.txt 第 4 列可选到期日(YYYY-MM-DD, 字典序即时间序); 空=长期有效。
+user_expired(){
+  local exp="$1" today
+  case "$exp" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) return 1 ;;
+  esac
+  today=$(date +%Y-%m-%d)
+  [[ "$exp" < "$today" ]]
+}
+
 user_vless_link(){
   local _frag; _frag=$(uri_fragment "${NODE_NAME}-${2}")
   printf 'vless://%s@%s:%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=%s&pbk=%s&sid=%s&type=tcp&headerType=none#%s' \
@@ -9557,7 +9932,7 @@ cmd_user(){
   SERVER_IP="${SERVER_IP:-$(get_server_ip)}"
   # u/n/d 是下面 list 分支 `read -r u n d` 的接收变量。不声明成 local 就会
   # 泄漏成全局, 和 state.env 里的同名键(没有, 但将来可能有)撞车。
-  local sub="${1:-list}" u n d
+  local sub="${1:-list}" u n d e
 
   case "$sub" in
     add)
@@ -9640,20 +10015,67 @@ cmd_user(){
       user_links_for "$(echo "$line" | cut -d'|' -f1)" "$(echo "$line" | cut -d'|' -f2)"
       echo
       ;;
+    expire)
+      local key="${2:-}" val="${3:-}" line tmp bak uuid name exp="" before after
+      [ -n "$key" ] && [ -n "$val" ] \
+        || die "用法: proxy user expire <名字或UUID前缀> <YYYY-MM-DD|+天数|off>"
+      line=$(find_user_line "$key")
+      [ -n "$line" ] || die "未找到凭据: ${key}"
+      uuid=$(printf '%s' "$line" | cut -d'|' -f1)
+      name=$(printf '%s' "$line" | cut -d'|' -f2)
+      case "$val" in
+        off|none|clear) exp="" ;;
+        +*)
+          local days="${val#+}"
+          case "$days" in ''|*[!0-9]*) die "天数必须是正整数: ${val}" ;; esac
+          [ "$days" -ge 1 ] && [ "$days" -le 3650 ] || die "天数范围 1-3650"
+          exp=$(date -d "+${days} days" +%Y-%m-%d 2>/dev/null) \
+            || die "无法计算到期日期(该系统的 date 不支持 -d)"
+          ;;
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) exp="$val" ;;
+        *) die "到期格式应为 YYYY-MM-DD / +天数 / off" ;;
+      esac
+      tmp=$(mktemp "$(dirname "$USERS_FILE")/.users.XXXXXXXX") \
+        || die "无法创建 users.txt 临时文件"
+      bak=$(mktemp "$(dirname "$USERS_FILE")/.users.XXXXXXXX") \
+        || { rm -f "$tmp"; die "无法创建 users.txt 备份文件"; }
+      cp -f "$USERS_FILE" "$bak" 2>/dev/null \
+        || { rm -f "$tmp" "$bak"; die "设置到期失败: 无法备份原凭据文件"; }
+      before=$(wc -l < "$USERS_FILE")
+      awk -F'|' -v id="$uuid" -v e="$exp" 'BEGIN{OFS="|"} $1==id {print $1,$2,$3,e; hit=1; next} {print} END{exit !hit}' \
+        "$USERS_FILE" > "$tmp" || { rm -f "$tmp" "$bak"; die "未找到匹配的凭据: ${key}"; }
+      after=$(wc -l < "$tmp" 2>/dev/null || echo 0)
+      if [ "$after" -ne "$before" ] || [ "$after" -lt 1 ]; then
+        rm -f "$tmp" "$bak"
+        die "设置到期失败: 行数异常(${before} -> ${after}), 原文件未改动"
+      fi
+      mv -f "$tmp" "$USERS_FILE" || { rm -f "$tmp"; die "写回 users.txt 出错"; }
+      chmod 600 "$USERS_FILE"
+      rm -f "$bak"
+      if [ -z "$exp" ]; then
+        ok "已取消 ${name} 的到期限制"
+      else
+        ok "已设置 ${name} 到期日: ${exp} (到期后巡检会告警; PN_AUTO_EXPIRE=1 自动吊销)"
+      fi
+      ;;
     *)
       echo
       hr
       echo -e "${M}设备凭据${N}  (每台设备一条, 丢设备可单独吊销)"
       hr
-      printf '%-38s %-16s %s\n' "UUID" "名称" "添加日期"
-      while IFS='|' read -r u n d || [ -n "$u" ]; do
+      printf '%-38s %-16s %-12s %s\n' "UUID" "名称" "添加日期" "到期"
+      while IFS='|' read -r u n d e || [ -n "$u" ]; do
         [ -n "$u" ] || continue
-        printf '%-38s %-16s %s\n' "$u" "$n" "$d"
+        local tag="长期"
+        [ -n "${e:-}" ] && tag="$e"
+        if user_expired "${e:-}"; then tag="${e} (已过期)"; fi
+        printf '%-38s %-16s %-12s %s\n' "$u" "$n" "$d" "$tag"
       done < "$USERS_FILE"
       echo
-      echo -e "${D}proxy user add <名字>     添加设备"
-      echo -e "proxy user link <名字>    取该设备的链接"
-      echo -e "proxy user rm <名字>      吊销该设备${N}"
+      echo -e "${D}proxy user add <名字>             添加设备"
+      echo -e "proxy user link <名字>            取该设备的链接"
+      echo -e "proxy user rm <名字>              吊销该设备"
+      echo -e "proxy user expire <名字> <+天数|YYYY-MM-DD|off>  设置/取消到期${N}"
       echo
       ;;
   esac
@@ -9664,6 +10086,14 @@ _BACKUP_TMP=""
 cmd_backup(){
   need_root
   local out="${1:-/root/proxy-backup-$(date +%Y%m%d-%H%M%S).tar.gz}"
+  # 可选加密: 备份含全部凭据与私钥, 传到网盘/对象存储前必须加密。
+  #   PN_BACKUP_PASS='...' proxy backup --encrypt [路径]
+  #   proxy backup --encrypt            # 终端交互读口令(不回显)
+  local enc=0 pass=""
+  case "$out" in
+    --encrypt|-e) enc=1; out="${2:-/root/proxy-backup-$(date +%Y%m%d-%H%M%S).tar.gz}" ;;
+  esac
+  [ "${PN_BACKUP_ENCRYPT:-0}" = "1" ] && enc=1
   # 以 root 跑 tar -czf "$out" 能覆盖任意路径。至少挡住明显的误操作、
   # 跟随符号链接, 以及重复执行时静默覆盖上一份备份。
   case "$out" in *..*) die "备份路径不能含 '..': ${out}" ;; esac
@@ -9718,6 +10148,29 @@ cmd_backup(){
   chmod 600 "$out"
   rm -rf "$tmp"
   trap - EXIT; _BACKUP_TMP=""
+  if [ "$enc" = "1" ]; then
+    command -v openssl >/dev/null 2>&1 || { rm -f "$out"; die "加密备份需要 openssl"; }
+    pass="${PN_BACKUP_PASS:-}"
+    if [ -z "$pass" ]; then
+      if [ -t 0 ]; then
+        read -r -s -p "备份加密口令: " pass || { rm -f "$out"; die "读取加密口令失败"; }
+        echo
+      else
+        rm -f "$out"; die "非交互加密备份需设置 PN_BACKUP_PASS 环境变量"
+      fi
+    fi
+    [ -n "$pass" ] || { rm -f "$out"; die "加密口令不能为空"; }
+    local enc_out="${out}.enc"
+    [ ! -e "$enc_out" ] || { rm -f "$out"; die "加密目标已存在, 拒绝覆盖: ${enc_out}"; }
+    if ! PN_BACKUP_PASS="$pass" openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+         -in "$out" -out "$enc_out" -pass env:PN_BACKUP_PASS 2>/dev/null; then
+      rm -f "$out" "$enc_out"; die "备份加密失败, 已清除明文与密文"
+    fi
+    chmod 600 "$enc_out" || { rm -f "$out" "$enc_out"; die "无法收紧加密备份权限"; }
+    rm -f "$out"
+    out="$enc_out"
+    echo -e "${D}加密算法: AES-256-CBC + PBKDF2(200000 轮); 恢复时设 PN_BACKUP_PASS 或按提示输入${N}"
+  fi
   ok "已备份: ${out}  ($(du -h "$out" 2>/dev/null | awk '{print $1}'))"
   echo -e "${D}含全部凭据与私钥, 权限 600, 请勿外传${N}"
   echo -e "${D}迁移到新 VPS: 拷过去后 proxy restore <文件>${N}"
@@ -9731,6 +10184,8 @@ _RESTORE_CERT_BACKUP=""
 _RESTORE_STARTED=0
 _restore_rollback(){
   [ -n "$_RESTORE_TMP" ] && [ -d "$_RESTORE_TMP" ] && rm -rf "$_RESTORE_TMP"
+  [ -n "${_RESTORE_DEC:-}" ] && rm -f "$_RESTORE_DEC"
+  _RESTORE_DEC=""
   [ "$_RESTORE_STARTED" = "1" ] || return 0
   if [ -n "$_RESTORE_BACKUP" ] && [ -d "$_RESTORE_BACKUP" ] \
      && cp -a "$_RESTORE_BACKUP/." "$STATE_DIR/" 2>/dev/null; then
@@ -9782,8 +10237,34 @@ restore_pending_recover(){
 
 cmd_restore(){
   need_root
-  local f="${1:-}" tmp
+  local f="${1:-}" tmp pass=""
   [ -n "$f" ] && [ -f "$f" ] || die "用法: proxy restore /root/proxy-backup-xxx.tar.gz"
+  # 加密备份(.enc): 先 decrypt 到 0700 临时文件, 再走与明文包完全相同的
+  # 路径穿越 / 文件类型 / state.env 校验链, 绝不因为"加密过"就跳过检查。
+  # 提前装 EXIT trap: 校验失败/die 时也要清掉解密临时文件, 不能留明文凭据。
+  _RESTORE_DEC=""
+  trap _restore_rollback EXIT
+  case "$f" in
+    *.enc)
+      command -v openssl >/dev/null 2>&1 || die "恢复加密备份需要 openssl"
+      pass="${PN_BACKUP_PASS:-}"
+      if [ -z "$pass" ]; then
+        if [ -t 0 ]; then
+          read -r -s -p "备份解密口令: " pass || die "读取解密口令失败"; echo
+        else
+          die "非交互恢复加密备份需设置 PN_BACKUP_PASS 环境变量"
+        fi
+      fi
+      [ -n "$pass" ] || die "解密口令不能为空"
+      _RESTORE_DEC=$(mktemp 2>/dev/null) || die "无法创建解密临时文件"
+      if ! PN_BACKUP_PASS="$pass" openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+           -in "$f" -out "$_RESTORE_DEC" -pass env:PN_BACKUP_PASS 2>/dev/null; then
+        rm -f "$_RESTORE_DEC"; _RESTORE_DEC=""
+        die "解密失败: 口令错误或备份文件损坏"
+      fi
+      f="$_RESTORE_DEC"
+      ;;
+  esac
   # 同进程里二次调用时, 上一次的回滚状态可能残留; 不清会让 trap 拿已删除的
   # 目录回滚并误报"自动回滚失败"。
   _RESTORE_STARTED=0
@@ -9954,6 +10435,8 @@ cmd_restore(){
   print_links
   trap - EXIT
   rm -f "${STATE_DIR}.restore-pending"
+  [ -n "$_RESTORE_DEC" ] && rm -f "$_RESTORE_DEC"
+  _RESTORE_DEC=""
   _RESTORE_TMP=""
   _RESTORE_STARTED=0
   _RESTORE_BACKUP=""
@@ -11210,6 +11693,7 @@ residue_report(){
   [ -f /etc/systemd/system/hy2-hop.service ]         && { out+="    - systemd: hy2-hop.service"$'\n'; found=1; }
   [ -f /etc/systemd/system/proxy-sub.service ]       && { out+="    - systemd: proxy-sub.service"$'\n'; found=1; }
   [ -f /etc/systemd/system/proxy-healthcheck.timer ] && { out+="    - systemd: proxy-healthcheck.timer"$'\n'; found=1; }
+  [ -f /etc/systemd/system/proxy-inspect.timer ] && { out+="    - systemd: proxy-inspect.timer"$'\n'; found=1; }
   [ -f /etc/systemd/system/sing-box.service ]        && { out+="    - systemd: sing-box.service"$'\n'; found=1; }
   [ -x "$SB_BIN" ]                                   && { out+="    - 二进制: $SB_BIN"$'\n'; found=1; }
   [ -d /etc/sing-box ]                               && { out+="    - 配置: /etc/sing-box"$'\n'; found=1; }
@@ -11335,12 +11819,14 @@ do_clean(){
   fi
 
   # 旧版还有个 hysteria.service(无 -server 后缀), 不清会留下一个孤儿 unit
-  systemctl disable --now xray hysteria-server hysteria sing-box hy2-hop proxy-sub proxy-healthcheck.timer >/dev/null 2>&1 || true
+  systemctl disable --now xray hysteria-server hysteria sing-box hy2-hop proxy-sub \
+    proxy-healthcheck.timer proxy-inspect.timer >/dev/null 2>&1 || true
 
   rm -f /etc/systemd/system/xray.service /etc/systemd/system/hysteria-server.service \
         /etc/systemd/system/hysteria.service /etc/systemd/system/sing-box.service \
         /etc/systemd/system/hy2-hop.service /etc/systemd/system/proxy-sub.service \
-        /etc/systemd/system/proxy-healthcheck.service /etc/systemd/system/proxy-healthcheck.timer
+        /etc/systemd/system/proxy-healthcheck.service /etc/systemd/system/proxy-healthcheck.timer \
+        /etc/systemd/system/proxy-inspect.service /etc/systemd/system/proxy-inspect.timer
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl reset-failed >/dev/null 2>&1 || true
 
@@ -11908,7 +12394,10 @@ Proxy Node Installer v${SCRIPT_VERSION} (${BUILD_DATE})
   name [名字]      改节点备注名(只影响客户端显示, 不改服务端配置)
   proto [list|add <协议>|rm <协议>]  协议增量管理(不重置凭据, 其余协议不受影响)
   traffic          实时流量统计(systemd IO + 连接数, 只读)
-  status           服务状态与监听端口
+  status [--json]  服务状态与监听端口; --json 输出机器可读巡检事实
+  inspect [--json|--prom]  每日巡检: 服务/证书到期/IP 变化/内核指纹;
+                   有告警时推送 PN_WEBHOOK; --prom 输出 Prometheus 指标
+                   (PN_METRICS=1 时写入 <token>/metrics.txt)
   verify [--fix]   安全自检: 二进制指纹 / 配置合法性 / 凭据与订阅目录权限 / 订阅 DNS
   restart          重启已启用协议对应的服务
   logs [单元]      实时日志: xray(默认) / hy2 / sb / hop(端口跳跃)
@@ -11922,9 +12411,12 @@ Proxy Node Installer v${SCRIPT_VERSION} (${BUILD_DATE})
   egress [地址]    上游出口代理(住宅 IP): 不带参数=查看, off=关闭
                    例: proxy egress socks5://用户:密码@1.2.3.4:1080
   user [子命令]    多设备凭据: list(默认) / add <名字> / link <名字> / rm <名字>
+                   expire <名字> <YYYY-MM-DD|+天数|off>  设置/取消到期(巡检告警,
+                   PN_AUTO_EXPIRE=1 时自动吊销)
   reset            重置凭据(会作废现有客户端)
-  backup [文件]    打包状态/凭据/证书, 用于迁移
-  restore <文件>   从备份恢复(换 VPS 时用, 会自动重新探测 IP)
+  backup [--encrypt] [文件]  打包状态/凭据/证书; --encrypt 用 AES-256+PBKDF2
+                   加密(口令取 PN_BACKUP_PASS 或交互输入, 不落盘)
+  restore <文件>   从备份恢复(.enc 自动解密; 换 VPS 时用, 会自动重新探测 IP)
   clean [--all]    清除所有配置与服务(端口被占用时用这个)
   uninstall        等同 clean
   update [命令]    更新脚本自身: 无参数=只更新, update install=更新后立刻重新部署
@@ -12000,7 +12492,7 @@ main(){
   fi
   # 查询类命令走宽松凭据校验; 安装/重置/换站/订阅生成等会落盘的命令保持强校验。
   case "${1:-}" in
-    info|status|verify|check|audit|dnstest|dns|diag|diagnose|version|selftest|test|speed|perf|logs|traffic|proto)
+    info|status|verify|check|audit|dnstest|dns|diag|diagnose|version|selftest|test|speed|perf|logs|traffic|proto|inspect)
       PN_QUERY_MODE=1 ;;
   esac
   # 部署类入口先把自己对齐到最新版, 再进真正的流程。
@@ -12027,7 +12519,7 @@ main(){
   # 半更新的 state / 证书, 拿去迁移就是一份"看着完整、实际不可用"的备份。
   case "${1:-}" in
     install|fresh|upgrade|reset|clean|uninstall|purge|update|selfupdate|restore|optimize|opt|\
-    sub|name|user|egress|backup|rule)
+    sub|name|user|egress|backup|rule|inspect)
       acquire_lock ;;
   esac
   # proto add/rm 会跑 install(幂等重写配置/服务), 与 install/update/reset 一样
@@ -12041,7 +12533,7 @@ main(){
   if [ -f "${STATE_DIR:-/etc/proxy-node}.restore-pending" ]; then
     local _pn_ro=0
     case "${1:-}" in
-      info|status|verify|check|audit|dnstest|dns|diag|diagnose|version|selftest|test|speed|perf|logs|traffic)
+      info|status|verify|check|audit|dnstest|dns|diag|diagnose|version|selftest|test|speed|perf|logs|traffic|inspect)
         _pn_ro=1 ;;
     esac
     if [ "$_pn_ro" = "1" ]; then
@@ -12066,7 +12558,8 @@ main(){
     name|rename)    cmd_name "${2:-}" ;;
     sub)            cmd_sub "${2:-}" ;;
     rule)           shift; cmd_rule "$@" ;;
-    status)         cmd_status ;;
+    status)         cmd_status "${2:-}" ;;
+    inspect)        cmd_inspect "${2:-}" ;;
     traffic|flow)   cmd_traffic ;;
     proto)          shift; cmd_proto "$@" ;;
     verify|check)   cmd_verify "${2:-}" ;;

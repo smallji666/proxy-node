@@ -445,10 +445,10 @@ yesno "README 同步小火箭 dns-server 用国内 DoH" "$(no "$(cat README.md)"
 yesno "HY2_HOP 校验挡多段区间" "$(has "$CODE" '*-*-*) _hop_bad=1')"
 yesno "users.txt 末行无换行也读" "$(has "$CODE" 'read -r u name _ || [ -n "$u" ]')"
 yesno "clients JSON 末行无换行也读" "$(has "$CODE" 'read -r u n _ || [ -n "$u" ]')"
-yesno "user list 末行无换行也读" "$(has "$CODE" 'read -r u n d || [ -n "$u" ]')"
+yesno "user list 末行无换行也读" "$(has "$CODE" 'read -r u n d e || [ -n "$u" ]')"
 yesno "diag 设备循环末行无换行也读" "$(has "$CODE" 'read -r du _ || [ -n "$du" ]')"
 yesno "egress off 检查 apply 失败" "$(has "$CODE" '关闭上游出口时服务未能启动')"
-yesno "只开 hy2 时 egress 不再误报生效" "$(has "$(cat "$SRC")" '不支持上游代理; 未保存出口设置')"
+yesno "只开 hy2 时 egress 也真正生效" "$(has "$(cat "$SRC")" 'Hysteria2 已通过 socks5 上游出站')"
 yesno "update 已是最新也跑后续动作" "$(has "$(cat "$SRC")" '即使已是最新版, 后续动作也必须照跑')"
 yesno "诊断 grep 无匹配有提示" "$(has "$CODE" '没有 xray/hysteria/sing-box 在监听')"
 
@@ -1047,7 +1047,8 @@ yesno "egress 失败会回滚旧出口" "$(has "$CODE" 'EGRESS_URL="$old_egress"
 yesno "egress 端口做范围校验" "$(has "$CODE" '-gt 65535')"
 yesno "egress 探测有备用端点" "$(has "$CODE" 'for ep in https://api.ipify.org https://ifconfig.me')"
 yesno "egress 走隧道端到端复测" "$(has "$CODE" 'eip=$(egress_ip_via_proxy)')"
-yesno "hy2 绕过 egress 会明确告知" "$(has "$CODE" 'Hysteria2 不支持上游代理')"
+yesno "hy2 配置支持 socks5/http 上游出站" \
+  "$([ "$(has "$CODE" 'type: socks5"')" = yes ] && [ "$(has "$CODE" 'type: http"')" = yes ] && echo yes || echo no)"
 yesno "audit 不再把代理可达当出口可用" "$(has "$CODE" '上游代理可达')"
 
 # ---- DNS 泄露自检(proxy dnstest) ----
@@ -1280,8 +1281,8 @@ yesno "删旧订阅目录带变量保护" "$(has "$CODE" 'rm -rf "${SUB_DIR:?}/$
 yesno "旧 token 拼路径前过白名单" "$(has "$CODE" '旧 token 含非法字符, 未自动删除其目录')"
 yesno "订阅服务支持 IPv6 监听" \
   "$([ "$(grep -cF 'address_family = socket.AF_INET6' "$SRC")" -ge 1 ] && echo yes || echo no)"
-yesno "README egress 范围含 ss2022" \
-  "$([ "$(grep -cF 'reality / ss2022 / anytls / tuic' README.md)" -ge 1 ] && echo yes || echo no)"
+yesno "README egress 覆盖全部五协议" \
+  "$([ "$(grep -cF 'reality / hy2 / ss2022 / anytls / tuic' README.md)" -ge 1 ] && echo yes || echo no)"
 yesno "CHANGELOG 有当前版本 v${VER} 条目且不重复" \
   "$([ "$(grep -cxF "## v${VER}" CHANGELOG.md)" -eq 1 ] && echo yes || echo no)"
 
@@ -1308,6 +1309,33 @@ yesno "升级前留上一版二进制可回滚" "$(has "$CODE" '${SB_BIN}.prev')
 yesno "info 不再宣称 sing-box 锁版本" "$(no "$CODE" '锁版本 ${SB_VERSION}')"
 yesno "README 说明 sing-box 追最新" "$(has "$(cat README.md)" '追官方最新版（用 GitHub Release 的 asset')"
 yesno "README 给出 sing-box 回滚路径" "$(has "$(cat README.md)" 'sing-box.prev')"
+
+# ---- v1.1.0: UA 自适应订阅 / 加密备份 / 每日巡检 / 到期 / 五协议出口 ----
+# has 输出 yes/no 但返回码恒为 0, 组合断言必须比较输出串, 不能靠 &&
+yesno "订阅服务有 UA 自适应与枚举限流" \
+  "$([ "$(has "$CODE" 'def pick_format')" = yes ] && [ "$(has "$CODE" 'def rate_limited')" = yes ] && echo yes || echo no)"
+yesno "订阅服务返回 Content-Disposition 并允许 metrics.txt" \
+  "$([ "$(has "$CODE" 'Content-Disposition')" = yes ] && [ "$(has "$CODE" '"metrics.txt"')" = yes ] && echo yes || echo no)"
+yesno "加密备份用 AES-256-CBC + PBKDF2" \
+  "$(has "$CODE" 'openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt')"
+yesno "恢复自动识别 .enc 备份" \
+  "$(has "$CODE" 'openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000')"
+yesno "PN_UPDATE_PUBKEY 支持 https 公钥地址" \
+  "$(has "$CODE" '拉取 PN_UPDATE_PUBKEY 失败')"
+yesno "每日巡检定时器已安装与清理" \
+  "$([ "$(grep -cF 'proxy-inspect.timer' "$SRC")" -ge 4 ] && echo yes || echo no)"
+yesno "巡检支持 Telegram/企微 webhook" \
+  "$([ "$(has "$CODE" 'api.telegram.org/bot${tok}/sendMessage')" = yes ] && [ "$(has "$CODE" 'qyapi.weixin.qq.com/cgi-bin/webhook/send')" = yes ] && echo yes || echo no)"
+yesno "巡检输出 JSON 与 Prometheus 指标" \
+  "$([ "$(has "$CODE" 'proxy_node_service_up{service=')" = yes ] && [ "$(has "$CODE" '},"messages":[')" = yes ] && echo yes || echo no)"
+yesno "设备到期校验与自动吊销开关" \
+  "$([ "$(has "$CODE" 'user_expired()')" = yes ] && [ "$(has "$CODE" 'PN_AUTO_EXPIRE')" = yes ] && echo yes || echo no)"
+yesno "命令生成器 badge 对齐当前版本" \
+  "$(grep -q "class=\"badge\">v${VER}" docs/index.html && echo yes || echo no)"
+yesno "AI 友好索引与对标文档齐全" \
+  "$([ -f AGENTS.md ] && [ -f llms.txt ] && [ -f docs/COMPARISON.md ] && echo yes || echo no)"
+yesno "clean 会清理每日巡检定时器" \
+  "$(has "$CODE" 'proxy-healthcheck.timer proxy-inspect.timer')"
 
 if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
   git diff --check >/dev/null 2>&1 && pass "git diff --check" || fail "git diff --check"
@@ -2258,7 +2286,7 @@ yesno "存在安装互斥锁" "$(has "$CODE" 'flock -n 9')"
 # 用整条 case 匹配, 防止有人把 install/reset 从白名单里删掉还照样绿。
 yesno "互斥锁覆盖全部会全量写 state 的命令" \
   "$(has "$CODE" 'install|fresh|upgrade|reset|clean|uninstall|purge|update|selfupdate|restore|optimize|opt|\
-    sub|name|user|egress|backup|rule)')"
+    sub|name|user|egress|backup|rule|inspect)')"
 yesno "Xray listen 随 ENABLE_IPV6 切换" \
   "$(has "$CODE" '"listen": "$(xray_listen_addr)"')"
 yesno "state.env 的 ENABLE_IPV6 非法值会回退" \

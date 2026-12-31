@@ -1,0 +1,30 @@
+# proxy-node
+
+> 一条命令在 VPS 部署 Reality / Hysteria2 / SS2022 / AnyTLS / TUIC v5，自带向导、VPS 优化、订阅生成、安全自检与每日巡检。无数据库、无常驻面板、幂等可回滚。
+
+## 入口
+- README.md: 快速开始、管理命令、协议与环境变量、DNS 分流、客户端配置、FAQ
+- AGENTS.md: 维护不变量、改动同步表、必跑命令、已知坑
+- CHANGELOG.md: 版本流水账
+- docs/index.html: 在线命令生成器 (GitHub Pages)
+- docs/COMPARISON.md: 与主流高星项目对标与差异化定位
+- setup.sh: 唯一脚本来源（12156+ 行，bash + 内嵌 Python 订阅服务）
+- setup-proxy.sh: setup.sh 逐字节副本；setup.sh.sha256: 发布清单
+
+## 关键区域（setup.sh）
+- 191-496: 客户端防护规则单一数据源（国内直连 + STUN 拦截）
+- 788: STATE_KEYS / CRED_KEYS 凭据白名单与 state.env 读写
+- 1441-1935: 下载镜像 / 哈希校验 / 自更新信任链
+- 2341-4098: Xray / Hysteria2 / sing-box 配置与端口跳跃
+- 4967-5170: 每日巡检 / webhook / Prometheus 指标 / 健康检查
+- 5136-6583: 订阅生成 + server.py（UA 自适应、白名单、限流、动态渲染）
+- 8700-8850: 上游出口 apply_egress / cmd_egress（五协议全覆盖）
+- 9896-10080: 多设备凭据与到期限制
+- 10080-10350: 加密备份 / 恢复回滚
+- 11993+: 入口分发 main
+
+## 验证
+- bash test/run.sh — 全量静态 + 沙箱行为回归
+- bash test/run.sh egress backup_restore — 子集行为回归
+- bash test/mutation.sh — 变异测试（注入 bug 必须被抓到）
+- PN_E2E_CONFIRM=1 bash test/e2e-smoke.sh — 一次性 VPS 真机冒烟

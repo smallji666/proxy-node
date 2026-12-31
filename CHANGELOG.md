@@ -1,5 +1,18 @@
 # 变更记录
 
+## v1.1.0
+
+对标 3x-ui / v2ray-agent / Hiddify / Marzban / NodeKing 等主流项目，补齐订阅、配额、安全、可观测性与 AI 友好能力，守住「无数据库、无常驻面板、幂等可回滚」定位。详见 [docs/COMPARISON.md](docs/COMPARISON.md)。
+
+- **五协议全覆盖上游出口**：核实 Hysteria2 官方服务端支持 `socks5`/`http` outbound，修复 `apply_egress` 与 `write_hy2_config` 的过时结论；只开 HY2 也可走住宅出口，老内核自动逐级回退直连并告警；HTTP 上游不支持 UDP 明确提示。
+- **订阅服务器升级**：新增 `/<token>/sub` UA 自适应多格式与 `?format=` 覆盖、`Content-Disposition`/`X-Proxy-Node-Format` 头、小火箭 `X-Proxy-Node-Config` 提示、同 IP 连续 404 触发 429 限流防 token 枚举。
+- **加密备份与恢复**：`proxy backup --encrypt` 用 AES-256-CBC + PBKDF2(200000 轮) 加密（口令取 `PN_BACKUP_PASS` 或交互输入，不落盘），`proxy restore` 自动识别 `.enc` 并沿用全部路径穿越/类型/state.env 校验链。
+- **供应链验签增强**：`PN_UPDATE_PUBKEY` 支持 `https://` 公钥地址；`scripts/sign-release.sh` 同时生成 `setup.sh.asc` 与 `setup.sh.sha256.asc`。
+- **每日巡检与可观测性**：新增 `proxy inspect [--json|--prom]`、`proxy status --json` 与 `proxy-inspect.timer`；检查服务、证书 30 天内到期、公网 IP 变化、内核二进制哈希、用户到期；告警通过 `PN_WEBHOOK` 推送 Telegram / 企业微信 / 自定义 URL；`PN_METRICS=1` 时写 `<token>/metrics.txt` Prometheus 指标。
+- **设备到期限制**：`users.txt` 第 4 列可选 `YYYY-MM-DD`，新增 `proxy user expire <名字> <YYYY-MM-DD|+天数|off>`；巡检告警，`PN_AUTO_EXPIRE=1` 可自动吊销。
+- **命令生成器与 AI 友好**：Pages 生成器 badge 升 v1.1.0 并新增 Prometheus 指标开关；新增 `AGENTS.md`、`llms.txt`、`docs/COMPARISON.md`。
+- 回归：`test/egress_behavior.sh` 更新并扩充至 34 条断言，同步更新 egress/用户列表静态闸门；`test/run.sh` 全量回归与 shellcheck 零告警通过。
+
 ## v1.0.1
 
 首个严格递增的补丁版本：从 v1.0.1 起不再覆盖旧 tag/Release，tag push 全绿后由 CI 自动发布 Release 并上传 `setup.sh` 与 `setup.sh.sha256`。
