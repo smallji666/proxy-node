@@ -104,6 +104,9 @@ copy_project(){
   mkdir -p "$work/proj/test" "$work/proj/.github/workflows"
   cp "$ROOT/setup.sh" "$ROOT/setup-proxy.sh" "$ROOT/README.md" "$ROOT/CHANGELOG.md" \
      "$ROOT/cn-direct.txt" "$work/proj/" 2>/dev/null
+  # 根目录文档(AGENTS.md / llms.txt 等)也要带齐: 未变异基线若缺文件而 FAIL,
+  # 后面每个变异都会被误判成"抓到了", 变异闸门变成假绿。
+  cp "$ROOT"/*.md "$ROOT"/llms.txt "$work/proj/" 2>/dev/null || true
   cp -r "$ROOT/test/." "$work/proj/test/" 2>/dev/null
   cp -r "$ROOT/docs" "$work/proj/" 2>/dev/null
   # 整个 .github 都复制(workflows + dependabot.yml), 并让 test/run.sh 若检查
